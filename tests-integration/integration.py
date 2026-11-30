@@ -117,14 +117,15 @@ def test_stats_output_standard():
         "excluded": 0,
     }
 
+    # warc2zim progress counts all WARC records, not only the items it added to the ZIM
     assert json.loads(Path("/output/warc2zim.json").read_bytes()) == {
-        "written": 7,
-        "total": 7,
+        "processed": 143,
+        "total": 143,
     }
 
     assert json.loads(Path("/output/stats.json").read_bytes()) == {
-        "done": 7,
-        "total": 7,
+        "done": 143,
+        "total": 143,
         "partialZim": False,
     }
 

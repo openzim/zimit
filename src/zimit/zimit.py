@@ -38,6 +38,31 @@ from zimit.utils import download_file
 temp_root_dir: Path | None = None
 
 
+def crawl_conv(data):
+    """Convert crawler progress into zimit progress
+
+    We consider crawl to be 90% of the workload so total = crawl_total * 90%
+    """
+    return {
+        "done": data["crawled"],
+        "total": int(data["total"] / 0.9),
+    }
+
+
+def warc2zim_conv(data):
+    """Convert warc2zim progress into zimit progress
+
+    We consider warc2zim to be 10% of the workload so warc2zim_total = 10% and
+    total = 90 + warc2zim_total * 10%
+    """
+    return {
+        "done": int(
+            data["total"] * (0.9 + (float(data["processed"]) / data["total"]) / 10)
+        ),
+        "total": data["total"],
+    }
+
+
 class ProgressFileWatcher:
     def __init__(
         self, crawl_stats_path: Path, warc2zim_stats_path, zimit_stats_path: Path
@@ -73,24 +98,6 @@ class ProgressFileWatcher:
         ino = inotify.adapters.Inotify()
         ino.add_watch(crawl_fpath, inotify.constants.IN_MODIFY)  # pyright: ignore
         ino.add_watch(warc2zim_fpath, inotify.constants.IN_MODIFY)  # pyright: ignore
-
-        def crawl_conv(data):
-            # we consider crawl to be 90% of the workload so total = craw_total * 90%
-            return {
-                "done": data["crawled"],
-                "total": int(data["total"] / 0.9),
-            }
-
-        def warc2zim_conv(data):
-            # we consider warc2zim to be 10% of the workload so
-            # warc2zim_total = 10% and  total = 90 + warc2zim_total * 10%
-            return {
-                "done": int(
-                    data["total"]
-                    * (0.9 + (float(data["written"]) / data["total"]) / 10)
-                ),
-                "total": data["total"],
-            }
 
         for _, _, fpath, _ in ino.event_gen(yield_nones=False):  # pyright: ignore
             func = {crawl_fpath: crawl_conv, warc2zim_fpath: warc2zim_conv}.get(fpath)

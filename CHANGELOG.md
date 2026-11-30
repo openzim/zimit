@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Follow warc2zim's progress file key rename from `written` to `processed`, so that zimit progress keeps being updated during the ZIM creation phase (#440)
+
 ## [3.2.0] - 2026-11-24
 
 ### Added

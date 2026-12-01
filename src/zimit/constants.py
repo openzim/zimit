@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 from zimscraperlib.logging import getLogger
 
@@ -19,5 +20,9 @@ EXIT_CODE_SIGINT_RECEIVED = 102
 EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED = 103
 
 REQUESTS_TIMEOUT = 10
+
+# behaviors shipped with zimit and passed to the crawler on every crawl, on top
+# of any --custom-behaviors the user supplies
+BUILTIN_BEHAVIORS_DIR = Path(__file__).parent / "behaviors"
 
 logger = getLogger(name="zimit", level=logging.INFO)

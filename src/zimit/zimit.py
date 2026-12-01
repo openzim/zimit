@@ -27,6 +27,7 @@ from zimscraperlib.uri import rebuild_uri
 
 from zimit.__about__ import __version__
 from zimit.constants import (
+    BUILTIN_BEHAVIORS_DIR,
     EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT,
     EXIT_CODE_CRAWLER_TIME_LIMIT_HIT,
     EXIT_CODE_SIGINT_RECEIVED,
@@ -914,10 +915,16 @@ def run(raw_args):
     if not known_args.build and not known_args.keep:
         atexit.register(cleanup)
 
-    # copy / download custom behaviors to one single folder and configure crawler
+    # copy / download behaviors to one single folder and configure crawler: our
+    # own built-in ones always, plus any custom ones passed by the user
+    behaviors_dir = temp_root_dir / "custom-behaviors"
+    behaviors_dir.mkdir()
+    for builtin_behavior in sorted(BUILTIN_BEHAVIORS_DIR.glob("*.js")):
+        logger.info(
+            f"Copying built-in behavior {builtin_behavior.name} to {behaviors_dir}"
+        )
+        shutil.copy(builtin_behavior, behaviors_dir / builtin_behavior.name)
     if known_args.custom_behaviors:
-        behaviors_dir = temp_root_dir / "custom-behaviors"
-        behaviors_dir.mkdir()
         for custom_behavior in [
             custom_behavior.strip()
             for custom_behavior in known_args.custom_behaviors.split(",")
@@ -940,9 +947,7 @@ def run(raw_args):
                     f"to {behaviors_file.name}"
                 )
                 shutil.copy(custom_behavior, behaviors_file.name)
-        known_args.customBehaviors = str(behaviors_dir)
-    else:
-        known_args.customBehaviors = None
+    known_args.customBehaviors = str(behaviors_dir)
 
     crawler_args = get_crawler_cmd_line(known_args)
     for seed in seeds:

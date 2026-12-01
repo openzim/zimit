@@ -8,7 +8,7 @@ jobs:
   docker-publish:
     name: "Docker publish"
     if: github.repository == 'openzim/zimit'
-    uses: openzim/overview/.github/workflows/docker-publish.yaml@main
+    uses: openzim/overview/.github/workflows/docker-publish.yaml@v1
     with:
       image-name: openzim/zimit
       tag-pattern: /^v([0-9.]+)$/

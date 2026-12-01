@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fix `--failOnFailedLimit` which was declared as a boolean flag instead of a number, making it impossible to forward to browsertrix-crawler (#567)
 - Fix crash when stats file has not been created yet (#544)
 - Fix `--custom-behaviors` argument not being accepted due to a typo in its alias (#602)
 - Fix ZIM paths being corrupted by an incorrect wombat.js replay-prefix computation, via zimscraperlib (#589, openzim/python-scraperlib#396, #408)

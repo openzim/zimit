@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Capture webpack chunks that are only reached through client-side navigation, via a built-in crawler behavior. Without them a Gatsby site's `ChunkLoadError` makes its own recovery handler navigate back to the previous route, so every in-site link appears broken in the ZIM (#621)
 - Run a single-page test crawl and real warc2zim conversion before the full crawl, to catch most warc2zim failures early instead of after a potentially very long crawl (#604)
 
 ### Changed

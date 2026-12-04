@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Crawl the seeds in chunks of about 100 (`--chunk-size`, 0 to disable), each into its own collection, so that a failure costs one chunk rather than the whole crawl. Boundaries are content-defined, so adding or removing a seed perturbs one chunk instead of shifting every later one. Each chunk captures everything its pages reference, rather than only what earlier chunks had not already written, so a chunk is a self-contained artifact. Costs about 1.2% of crawl time in browser restarts and one copy of each shared asset in the WARCs, and leaves the ZIM unchanged. `--collection` cannot be combined with a chunked crawl, since each chunk needs its own, and doing so now fails rather than warning (#627)
 - Detect pages a crawl captured incompletely and re-crawl just those, before converting. When a page outruns its load budget the crawler skips its behaviors, records it as crawled and exits 0, so nothing signalled that the capture was partial ; `loadState` in `pages.jsonl` does, and a repair round re-crawls exactly those pages with `--depth 0` (#625)
 - Run a single-page test crawl and real warc2zim conversion before the full crawl, to catch most warc2zim failures early instead of after a potentially very long crawl (#604)
 

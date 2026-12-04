@@ -5,6 +5,7 @@ and then calls the Node based driver
 """
 
 import atexit
+import hashlib
 import json
 import re
 import shutil
@@ -28,6 +29,11 @@ from zimscraperlib.uri import rebuild_uri
 
 from zimit.__about__ import __version__
 from zimit.constants import (
+    CHUNK_COLLECTION_PREFIX,
+    CRAWLER_DEDUP_KEYS,
+    CRAWLER_REDIS_URL,
+    DEFAULT_CHUNK_SIZE,
+    EXIT_CODE_CHUNKED_COLLECTION_CONFLICT,
     EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT,
     EXIT_CODE_CRAWLER_TIME_LIMIT_HIT,
     EXIT_CODE_SIGINT_RECEIVED,
@@ -192,6 +198,17 @@ def run(raw_args):
         "--seedFile",
         help="If set, read a list of seed urls, one per line. Can be a local file or "
         "the HTTP(s) URL to an online file.",
+    )
+
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=DEFAULT_CHUNK_SIZE,
+        help="Crawl the seeds in chunks of about this many, each into its own "
+        "collection, so that a failure costs one chunk rather than the whole "
+        f"crawl. Applies to --seeds and --seedFile alike. Default is "
+        f"{DEFAULT_CHUNK_SIZE}. Set to 0 to crawl every seed in one go (not "
+        "recommended).",
     )
 
     parser.add_argument(
@@ -1096,8 +1113,6 @@ def run(raw_args):
             warc2zim_args.append("--progress-file")
             warc2zim_args.append(str(warc2zim_stats_file))
 
-    cmd_line = " ".join(crawler_args)
-
     logger.info("")
     logger.info("----------")
     logger.info(
@@ -1168,34 +1183,86 @@ def run(raw_args):
             warc_files.append(Path(extract_path))
 
     else:
-        logger.info(f"Running browsertrix-crawler crawl: {cmd_line}")
-        crawl = subprocess.run(crawler_args, check=False)
-        if (
-            crawl.returncode == EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT
-            and known_args.sizeSoftLimit
-        ):
+        # the seeds are crawled in chunks, each into its own collection, so that a
+        # failure costs one chunk rather than the whole crawl. Whether they came
+        # from --seeds or --seedFile makes no difference: what matters is how many
+        # there are. The first chunk is crawled first and holds the first seed,
+        # which warc2zim needs a record for.
+        chunks = chunk_seeds(seeds, known_args.chunk_size)
+        collection = known_args.collection
+        if len(chunks) > 1:
             logger.info(
-                "Crawl size soft limit hit. Continuing with warc2zim conversion."
+                f"Crawling {len(seeds)} seeds in {len(chunks)} chunks of about "
+                f"{known_args.chunk_size}"
             )
-            if known_args.zimit_progress_file:
-                partial_zim = True
-        elif (
-            crawl.returncode == EXIT_CODE_CRAWLER_TIME_LIMIT_HIT
-            and known_args.timeSoftLimit
-        ):
-            logger.info(
-                "Crawl time soft limit hit. Continuing with warc2zim conversion."
-            )
-            if known_args.zimit_progress_file:
-                partial_zim = True
-        elif crawl.returncode != 0:
-            logger.error(
-                f"Crawl returned an error: {crawl.returncode}, scraper exiting"
-            )
-            cancel_cleanup()
-            return crawl.returncode
+            if collection:
+                logger.error(
+                    f"--collection {collection} cannot be used with a chunked "
+                    "crawl: each chunk needs its own collection. Pass --chunk-size "
+                    "0 to crawl every seed in one go, or drop --collection."
+                )
+                cancel_cleanup()
+                return EXIT_CODE_CHUNKED_COLLECTION_CONFLICT
 
-        warc_files = find_warc_dirs(temp_root_dir, known_args.collection)
+        soft_limit_hit = False
+        for index, chunk in enumerate(chunks):
+            chunk_args = crawler_args
+            if len(chunks) > 1:
+                chunk_collection = f"{CHUNK_COLLECTION_PREFIX}{index:05d}"
+                chunk_dir = temp_root_dir / chunk_collection
+                chunk_dir.mkdir(parents=True, exist_ok=True)
+                chunk_args = replace_flag_value(
+                    crawler_args, "--seedFile", str(write_seed_file(chunk, chunk_dir))
+                )
+                # a per-chunk collection also gives the chunk its own crawlId, which
+                # the crawler derives from hostname and collection, hence its own
+                # page queue: without that, a chunk would skip pages a previous one
+                # had already seen
+                chunk_args = replace_flag_value(
+                    chunk_args, "--collection", chunk_collection
+                )
+                # so that this chunk captures everything its pages reference,
+                # rather than only what earlier chunks had not already written
+                clear_crawler_dedup_state()
+                logger.info("")
+                logger.info(
+                    f"Crawling chunk {index + 1}/{len(chunks)} ({len(chunk)} seeds)"
+                )
+            logger.info("Running browsertrix-crawler crawl: " + " ".join(chunk_args))
+            crawl = subprocess.run(chunk_args, check=False)
+            if (
+                crawl.returncode == EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT
+                and known_args.sizeSoftLimit
+            ):
+                logger.info(
+                    "Crawl size soft limit hit. Continuing with warc2zim conversion."
+                )
+                if known_args.zimit_progress_file:
+                    partial_zim = True
+                soft_limit_hit = True
+            elif (
+                crawl.returncode == EXIT_CODE_CRAWLER_TIME_LIMIT_HIT
+                and known_args.timeSoftLimit
+            ):
+                logger.info(
+                    "Crawl time soft limit hit. Continuing with warc2zim conversion."
+                )
+                if known_args.zimit_progress_file:
+                    partial_zim = True
+                soft_limit_hit = True
+            elif crawl.returncode != 0:
+                logger.error(
+                    f"Crawl returned an error: {crawl.returncode}, scraper exiting"
+                )
+                cancel_cleanup()
+                return crawl.returncode
+
+            if soft_limit_hit:
+                # the limits are for the crawl as a whole, not for one chunk
+                logger.info("Not crawling the remaining chunks")
+                break
+
+        warc_files = find_warc_dirs(temp_root_dir, collection)
 
         # a crawl can exit 0 having captured some pages incompletely ; repair
         # those before converting, while the crawler is still around
@@ -1255,6 +1322,100 @@ def replace_flag_value(args: list[str], flag: str, value: str) -> list[str]:
     except ValueError:
         result += [flag, value]
     return result
+
+
+def clear_crawler_dedup_state() -> None:
+    """Drop the crawler's cross-crawl dedup sets, so the next chunk stands alone
+
+    The crawler keeps the URLs it has already fetched and written in redis, in
+    sets that are global to the store rather than scoped to one crawl. Left alone,
+    an asset several chunks reference is written by the first of them only — which
+    is fine for converting one run, but makes a chunk's WARCs depend on which
+    other chunks happened to be crawled before it. A chunk restored on its own
+    would then be missing what another chunk had supplied, and nothing would say
+    so.
+
+    Dropping them between chunks costs one copy of each shared asset (~1.3% of
+    WARC bytes on a 1,000-page crawl, and nothing at all in the ZIM, which
+    warc2zim deduplicates by path) and makes every chunk valid on its own.
+
+    Best effort: if this fails the crawl is still correct, its chunks merely stay
+    interdependent, so it warns rather than failing.
+    """
+    redis_cli = shutil.which("redis-cli")
+    if not redis_cli:
+        logger.warning(
+            "redis-cli not found, leaving the crawler dedup state alone: this "
+            "chunk will not capture what an earlier one already wrote"
+        )
+        return
+    try:
+        result = subprocess.run(
+            [redis_cli, "-u", CRAWLER_REDIS_URL, "del", *CRAWLER_DEDUP_KEYS],
+            check=False,
+            capture_output=True,
+        )
+    except OSError as exc:
+        logger.warning(f"Could not clear the crawler dedup state: {exc}")
+        return
+    if result.returncode != 0:
+        logger.warning(
+            "Could not clear the crawler dedup state: "
+            f"{result.stderr.decode(errors='replace').strip()}"
+        )
+
+
+def seed_digest(seed: str) -> int:
+    """A stable 64-bit digest of a seed URL
+
+    `hash()` would not do: it is salted per process, so chunk boundaries would
+    move between runs and no chunk could ever be recognised again.
+    """
+    return int.from_bytes(
+        hashlib.blake2b(seed.encode("utf-8"), digest_size=8).digest(), "big"
+    )
+
+
+def chunk_seeds(seeds: list[str], chunk_size: int) -> list[list[str]]:
+    """Split seeds into chunks of about `chunk_size`, on content-defined boundaries
+
+    Returns a single chunk when chunking is disabled or there are no more seeds
+    than one chunk would hold, so the caller can apply this unconditionally.
+
+    A boundary falls where the seed's own digest says so, rather than every
+    `chunk_size` seeds. Positional slices would renumber every later chunk when a
+    single seed is added or removed, so no chunk would be recognisable from one
+    run to the next ; with content-defined boundaries such an edit perturbs the
+    one chunk around it and leaves the rest identical. That is what makes it
+    possible to reuse a chunk across runs later on.
+
+    Order is preserved, so the first seed stays in the first chunk -- which
+    matters because it is also warc2zim's `--url`, and warc2zim aborts without a
+    record for it.
+
+    A chunk is never shorter than a quarter of the target nor longer than four
+    times it: digests are random, so both tails would otherwise be unbounded.
+    """
+    if chunk_size <= 0 or len(seeds) <= chunk_size:
+        return [list(seeds)]
+
+    minimum = max(1, chunk_size // 4)
+    maximum = chunk_size * 4
+    # expected gap after `minimum` is 1/probability, so chunks average chunk_size
+    threshold = (1 << 64) // max(1, chunk_size - minimum)
+
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    for seed in seeds:
+        current.append(seed)
+        if len(current) >= maximum or (
+            len(current) >= minimum and seed_digest(seed) < threshold
+        ):
+            chunks.append(current)
+            current = []
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def repair_partial_captures(

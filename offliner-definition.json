@@ -15,6 +15,13 @@
       "title": "Seed File",
       "description": "If set, read a list of seed urls, one per line. HTTPS URL to an online file."
     },
+    "chunk_size": {
+      "type": "integer",
+      "required": false,
+      "title": "Chunk Size",
+      "description": "Crawl the seeds in chunks of about this many, each into its own collection, so that a failure costs one chunk rather than the whole crawl. Applies to seeds and seed_file alike. Defaults to 100. Set to 0 to crawl every seed in one go (not recommended).",
+      "min": 0
+    },
     "lang": {
       "type": "string",
       "required": false,

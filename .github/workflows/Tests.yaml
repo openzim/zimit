@@ -77,9 +77,15 @@ jobs:
       - name: run standard crawl
         run: docker run -v $PWD/output:/output local-zimit zimit --seeds http://website.test.openzim.org/http-return-codes.html --name tests_en_onepage --zim-file tests_en_onepage.zim --adminEmail test@example.com --mobileDevice "Pixel 5" --zimit-progress-file /output/stats.json --statsFilename /output/crawl.json --warc2zim-progress-file /output/warc2zim.json --keep
 
+      # --depth 0 keeps this to the two seeds: the point is to exercise the chunk
+      # loop, not to crawl the test site twice over (link following makes each
+      # chunk far larger than its seed count suggests)
+      - name: run chunked crawl from a seed file
+        run: docker run -v $PWD/output:/output -v $PWD/tests-integration/seeds.txt:/seeds.txt:ro local-zimit zimit --seedFile /seeds.txt --chunk-size 1 --depth 0 --name tests_en_chunked --zim-file tests_en_chunked.zim --adminEmail test@example.com --zimit-progress-file /output/stats_chunked.json
+
       - name: run zimcheck
         run: |
-          for zim in output/tests_en_onepage.zim output/tests_en_sizesoftlimit.zim output/tests_en_timesoftlimit.zim; do
+          for zim in output/tests_en_onepage.zim output/tests_en_sizesoftlimit.zim output/tests_en_timesoftlimit.zim output/tests_en_chunked.zim; do
             if [ ! -f "$zim" ]; then
               echo "::error::Expected ZIM file not found: $zim"
               exit 1

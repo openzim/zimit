@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pass the seed list to Browsertrix Crawler as a `--seedFile` instead of one `--seeds` argument per seed ; `argv` plus the environment is bounded by `ARG_MAX` (2 MiB on a typical Linux host) and a 25k-seed list already accounted for ~1.8 MB of it, so a larger seed list failed with `E2BIG` and nothing explained why (#626)
 - Follow warc2zim's progress file key rename from `written` to `processed`, so that zimit progress keeps being updated during the ZIM creation phase (#440)
 
 ## [3.2.0] - 2026-11-24

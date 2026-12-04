@@ -337,6 +337,7 @@ def run(raw_args):
         help="If set, block advertisements from being loaded (based on Stephen Black's"
         " blocklist). Note that some bad domains are also blocked by zimit"
         " configuration even if this option is not set.",
+        action="store_true",
     )
 
     parser.add_argument(

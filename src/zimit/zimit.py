@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 from argparse import ArgumentParser
+from http import HTTPStatus
 from multiprocessing import Process
 from pathlib import Path
 
@@ -32,7 +33,10 @@ from zimit.constants import (
     EXIT_CODE_SIGINT_RECEIVED,
     EXIT_CODE_WARC2ZIM_CHECK_FAILED,
     EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED,
+    LOAD_STATE_EXTRACTION_DONE,
+    MAX_REPAIR_ROUNDS,
     NORMAL_WARC2ZIM_EXIT_CODE,
+    REPAIR_COLLECTION_PREFIX,
     logger,
 )
 from zimit.utils import download_file
@@ -1193,6 +1197,15 @@ def run(raw_args):
 
         warc_files = find_warc_dirs(temp_root_dir, known_args.collection)
 
+        # a crawl can exit 0 having captured some pages incompletely ; repair
+        # those before converting, while the crawler is still around
+        warc_files += repair_partial_captures(
+            crawler_args=crawler_args,
+            temp_root_dir=temp_root_dir,
+            pages_dirs=[warc_dir.parent / "pages" for warc_dir in warc_files],
+            behaviors_enabled=behaviors_are_enabled(known_args.behaviors),
+        )
+
     logger.info("")
     logger.info("----------")
     logger.info(
@@ -1242,6 +1255,172 @@ def replace_flag_value(args: list[str], flag: str, value: str) -> list[str]:
     except ValueError:
         result += [flag, value]
     return result
+
+
+def repair_partial_captures(
+    *,
+    crawler_args: list[str],
+    temp_root_dir: Path,
+    pages_dirs: list[Path],
+    behaviors_enabled: bool,
+) -> list[Path]:
+    """Re-crawl the pages a crawl captured incompletely, returning their WARC dirs
+
+    A repair re-crawls exactly the pages concerned, with `--depth 0` so it does
+    not follow their links: what went wrong on a partial page is its
+    subresources, not link discovery, and the neighbours were captured by the
+    pass that found them. Re-crawling the whole crawl would be the wrong shape --
+    most crawls of a slow site have at least one partial page, so that re-crawls
+    nearly everything to fix one or two, and since the slowness belongs to the
+    site each attempt surfaces a different set.
+
+    Each round crawls into its own collection, for two reasons. The crawler
+    *appends* to `pages.jsonl`, so a round that scanned the collection it just
+    wrote into would keep seeing the partial row it had already repaired and burn
+    every round on the same page. And it gives the next round exactly one pass to
+    scan. These collection names deliberately do not match the `crawl-*` pattern
+    `find_warc_dirs()` looks for, so the dirs are returned explicitly instead,
+    and appended after the main crawl's: warc2zim keeps the first record it sees
+    for a path, so the main pass stays authoritative for the page itself while
+    the repair supplies what was missing from it.
+
+    It does not need its own redis store, though it shares one with the crawl it
+    is repairing. Two things combine to make that work. The page queue is keyed
+    on crawlId, which the crawler derives from hostname and collection, so a
+    repair round still loads a page the main pass already crawled. The set of
+    URLs already written to a WARC is global to the redis store, so what the
+    repair writes is exactly the delta: the page and the resources already
+    captured are skipped, and only what the main pass missed is recorded.
+
+    Verified by crawling one page, adding a resource to it, and re-crawling the
+    same URL into another collection against the same redis: the second
+    collection held that one new resource and nothing else.
+    """
+    repair_dirs: list[Path] = []
+
+    for round_nb in range(1, MAX_REPAIR_ROUNDS + 1):
+        partial: list[str] = []
+        for pages_dir in pages_dirs:
+            partial += find_partial_pages(
+                pages_dir, behaviors_enabled=behaviors_enabled
+            )
+        partial = list(dict.fromkeys(partial))
+
+        if not partial:
+            if round_nb == 1:
+                logger.info("No partially captured page to repair")
+            return repair_dirs
+
+        collection = f"{REPAIR_COLLECTION_PREFIX}{round_nb}"
+        logger.info("")
+        logger.info("----------")
+        logger.info(
+            f"Repair round {round_nb}/{MAX_REPAIR_ROUNDS}: re-crawling "
+            f"{len(partial)} partially captured page(s)"
+        )
+
+        collection_dir = temp_root_dir / collection
+        collection_dir.mkdir(parents=True, exist_ok=True)
+        seed_file = write_seed_file(partial, collection_dir)
+        repair_args = strip_flag(crawler_args, "--seedFile")
+        repair_args = strip_flag(repair_args, "--pageLimit")
+        repair_args = strip_flag(repair_args, "--maxPageLimit")
+        repair_args = replace_flag_value(repair_args, "--seedFile", str(seed_file))
+        repair_args = replace_flag_value(repair_args, "--depth", "0")
+        repair_args = replace_flag_value(repair_args, "--collection", collection)
+
+        logger.info("Running: " + " ".join(repair_args))
+        repair = subprocess.run(repair_args, check=False)
+        if repair.returncode != 0:
+            # a failed repair leaves the crawl exactly as it was, which is a
+            # usable ZIM with a few incomplete pages, so this is not fatal
+            logger.warning(
+                f"Repair round {round_nb} returned {repair.returncode} ; keeping "
+                "the pages as they were captured"
+            )
+            return repair_dirs
+
+        archive_dir = temp_root_dir / f"collections/{collection}/archive/"
+        if archive_dir.exists():
+            repair_dirs.append(archive_dir)
+
+        # the next round looks at what this one produced, and only at that
+        pages_dirs = [temp_root_dir / f"collections/{collection}/pages/"]
+
+    logger.info(
+        f"Stopping after {MAX_REPAIR_ROUNDS} repair round(s) ; any page still "
+        "incomplete is kept as captured"
+    )
+    return repair_dirs
+
+
+def behaviors_are_enabled(behaviors: str | None) -> bool:
+    """Whether the crawler will run behaviors on each page
+
+    `None` means the flag was not passed, so the crawler applies its own default
+    (`autoplay,autofetch,autoscroll,siteSpecific`), which enables them.
+    """
+    if behaviors is None:
+        return True
+    return any(behavior.strip() for behavior in behaviors.split(","))
+
+
+def partially_captured_url(line: str, *, source: str) -> str | None:
+    """The URL of one `pages.jsonl` row, if that row is a partial capture"""
+    if not line.strip():
+        return None
+    try:
+        row = json.loads(line)
+    except json.JSONDecodeError:
+        logger.warning(f"Ignoring unparsable {source} line: {line[:100]}")
+        return None
+    # the first line is a header, carrying no url
+    url = row.get("url")
+    if not url:
+        return None
+    status = row.get("status")
+    if status and int(status) >= HTTPStatus.BAD_REQUEST:
+        return None
+    if row.get("loadState") != LOAD_STATE_EXTRACTION_DONE:
+        return None
+    return str(url)
+
+
+def find_partial_pages(pages_dir: Path, *, behaviors_enabled: bool) -> list[str]:
+    """URLs of the pages this crawl captured incompletely
+
+    When a page outruns its load budget the crawler skips its behaviors, records
+    the page as crawled and exits 0, so neither the exit code nor the WARC says
+    the capture was partial. What it does record is `loadState` in `pages.jsonl`,
+    and a page whose behaviors were skipped -- or timed out -- stops at
+    `EXTRACTION_DONE` instead of reaching `BEHAVIORS_DONE`.
+
+    Selecting that one-value window rather than "anything below BEHAVIORS_DONE"
+    is deliberate: a non-HTML page stops at `FULL_PAGE_LOADED` because the
+    crawler skips all post-crawl actions for it, and a page that genuinely failed
+    stops lower still and is the crawler's own retry business, not ours. Pages
+    answering 4xx/5xx are excluded for the same reason -- the crawler does not
+    run behaviors on them either, so they would be flagged forever.
+
+    With behaviors disabled there is no such window and this is always empty.
+    """
+    if not behaviors_enabled:
+        return []
+
+    partial: list[str] = []
+    # seed pages land in pages.jsonl, pages found by link extraction (depth > 0)
+    # in extraPages.jsonl ; both can be partial
+    for name in ("pages.jsonl", "extraPages.jsonl"):
+        pages_file = pages_dir / name
+        if not pages_file.exists():
+            continue
+        for line in pages_file.read_text().splitlines():
+            url = partially_captured_url(line, source=name)
+            if url:
+                partial.append(url)
+
+    # a page can appear in both files across rounds ; keep the first occurrence
+    return list(dict.fromkeys(partial))
 
 
 def write_seed_file(seeds: list[str], dest_dir: Path) -> Path:

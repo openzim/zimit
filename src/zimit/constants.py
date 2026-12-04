@@ -18,6 +18,21 @@ EXIT_CODE_WARC2ZIM_CHECK_FAILED = 101
 EXIT_CODE_SIGINT_RECEIVED = 102
 EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED = 103
 
+# browsertrix-crawler's own LoadState enum (util/state.ts), kept equal to its values.
+# A page that completes normally reaches BEHAVIORS_DONE ; one whose behaviors were
+# skipped or timed out stops at EXTRACTION_DONE, and the crawler records it as crawled
+# and exits 0 regardless, so this is the only signal that a capture was partial.
+LOAD_STATE_EXTRACTION_DONE = 3
+LOAD_STATE_BEHAVIORS_DONE = 4
+
+# how many times a partially captured page is re-crawled before giving up on it
+MAX_REPAIR_ROUNDS = 2
+
+# collection name prefix for repair rounds. Deliberately not matching the `crawl-*`
+# pattern find_warc_dirs() looks for, so a repair collection is never picked up by
+# that lookup: its dirs are passed to warc2zim explicitly, and in order.
+REPAIR_COLLECTION_PREFIX = "repair-"
+
 REQUESTS_TIMEOUT = 10
 
 logger = getLogger(name="zimit", level=logging.INFO)

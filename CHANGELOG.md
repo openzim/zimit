@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Detect pages a crawl captured incompletely and re-crawl just those, before converting. When a page outruns its load budget the crawler skips its behaviors, records it as crawled and exits 0, so nothing signalled that the capture was partial ; `loadState` in `pages.jsonl` does, and a repair round re-crawls exactly those pages with `--depth 0` (#625)
 - Run a single-page test crawl and real warc2zim conversion before the full crawl, to catch most warc2zim failures early instead of after a potentially very long crawl (#604)
 
 ### Changed

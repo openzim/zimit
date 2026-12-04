@@ -9,6 +9,7 @@ description = "Make ZIM file from any website through crawling"
 readme = "README.md"
 dependencies = [
   "requests==2.34.2",
+  "kiwixstorage==0.10.1",
   "inotify==0.2.12",
   "tld==0.13.2",
   "warc2zim @ git+https://github.com/openzim/warc2zim@main",

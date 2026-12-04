@@ -277,3 +277,27 @@ def test_a_failed_repair_is_not_fatal(tmp_path, monkeypatch):
         )
         == []
     )
+
+
+def test_rounds_of_different_chunks_get_their_own_collections(tmp_path, monkeypatch):
+    """Two chunks must not repair into the same collection
+
+    A repair collection is scanned by the next round, so sharing one between
+    chunks would have a chunk's round read another chunk's rows.
+    """
+    write_pages(
+        tmp_path / "collections/crawl-chunk-00001/pages",
+        [{"url": "https://example.com/partial", "loadState": 3}],
+    )
+    fake = FakeRun(tmp_path)
+    monkeypatch.setattr(subprocess, "run", fake)
+
+    repair_partial_captures(
+        crawler_args=BASE_ARGS,
+        temp_root_dir=tmp_path,
+        pages_dirs=[tmp_path / "collections/crawl-chunk-00001/pages"],
+        behaviors_enabled=True,
+        round_offset=2 * MAX_REPAIR_ROUNDS,
+    )
+
+    assert [args[args.index("--collection") + 1] for args in fake.calls] == ["repair-5"]

@@ -46,6 +46,21 @@ CRAWLER_DEDUP_KEYS = ("s:writedupe", "s:fetchdupe")
 # every chunk's WARCs are picked up by that lookup, in chunk order.
 CHUNK_COLLECTION_PREFIX = "crawl-chunk-"
 
+# default key prefix for cached chunks in the S3 bucket. Everything zimit writes
+# lives under it, so a bucket lifecycle rule can expire the cache without touching
+# anything else sharing the bucket. Overridable per crawl (--chunk-cache-prefix),
+# because retention is a per-corpus decision: a month is plenty for a small wiki,
+# while a corpus that takes weeks to crawl wants its chunks kept far longer.
+CHUNK_CACHE_PREFIX = "zimit-chunk-cache"
+
+# a prefix is one or more slash-separated segments, each starting with an
+# alphanumeric. Anchored and segment-wise so that a prefix cannot be empty, start
+# or end with a slash, or contain a `..` segment.
+CHUNK_CACHE_PREFIX_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+
+# where the crawler's own version is read from, inside its image
+CRAWLER_PACKAGE_JSON = "/app/package.json"
+
 # how many seeds a chunk holds, on average. Small enough that losing one costs
 # little, large enough that per-chunk overhead stays marginal: on a 1,000-page
 # crawl, restarting the browser once per chunk was 1.2% of crawl time, and the ZIM

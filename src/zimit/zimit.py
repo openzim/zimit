@@ -715,7 +715,7 @@ def run(raw_args):
     parser.add_argument(
         "--failOnFailedLimit",
         help="If set, save state and exit if number of failed pages exceeds this value",
-        action="store_true",
+        type=int,
     )
 
     parser.add_argument(

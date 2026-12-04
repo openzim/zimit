@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 from http import HTTPStatus
 from multiprocessing import Process
 from pathlib import Path
@@ -29,8 +29,11 @@ from zimscraperlib.uri import rebuild_uri
 
 from zimit.__about__ import __version__
 from zimit.constants import (
+    CHUNK_CACHE_PREFIX,
+    CHUNK_CACHE_PREFIX_RE,
     CHUNK_COLLECTION_PREFIX,
     CRAWLER_DEDUP_KEYS,
+    CRAWLER_PACKAGE_JSON,
     CRAWLER_REDIS_URL,
     DEFAULT_CHUNK_SIZE,
     EXIT_CODE_CHUNKED_COLLECTION_CONFLICT,
@@ -198,6 +201,25 @@ def run(raw_args):
         "--seedFile",
         help="If set, read a list of seed urls, one per line. Can be a local file or "
         "the HTTP(s) URL to an online file.",
+    )
+
+    parser.add_argument(
+        "--s3-url-with-credentials",
+        help="S3 bucket to cache crawled chunks in, so that a later run resumes "
+        "from them instead of re-crawling. A chunk is only cached once its crawl "
+        "succeeded and its partial captures were repaired. Expiry is left to a "
+        "bucket lifecycle rule.",
+    )
+
+    parser.add_argument(
+        "--chunk-cache-prefix",
+        type=valid_chunk_cache_prefix,
+        default=CHUNK_CACHE_PREFIX,
+        help="S3 key prefix the chunk cache lives under. Defaults to "
+        f"{CHUNK_CACHE_PREFIX}. Worth setting per corpus: a bucket lifecycle rule "
+        "filters on prefix, so a crawl whose chunks are expensive to rebuild can "
+        "be given a longer retention than the default without affecting anything "
+        "else in the bucket.",
     )
 
     parser.add_argument(
@@ -880,6 +902,7 @@ def run(raw_args):
     seeds = []
     if known_args.seeds:
         seeds += [get_cleaned_url(url) for url in known_args.seeds.split(",")]
+    seed_versions: dict[str, str] = {}
     if known_args.seedFile:
         if re.match(r"^https?\://", known_args.seedFile):
             with tempfile.NamedTemporaryFile(
@@ -889,15 +912,29 @@ def run(raw_args):
                 delete_on_close=True,
             ) as filename:
                 seed_file = Path(filename.name)
-                download_file(known_args.seedFile, seed_file)
-                seeds += [
-                    get_cleaned_url(url) for url in seed_file.read_text().splitlines()
-                ]
+                s3_key = (
+                    seed_file_s3_key(
+                        known_args.seedFile, known_args.s3_url_with_credentials
+                    )
+                    if known_args.s3_url_with_credentials
+                    else None
+                )
+                if s3_key:
+                    # the seed file is in the bucket we hold credentials for, so
+                    # fetch it as an object: a plain GET only works if it is public
+                    logger.info(f"Fetching seed file {s3_key} from the S3 bucket")
+                    ChunkCache(
+                        known_args.s3_url_with_credentials,
+                        known_args.chunk_cache_prefix,
+                    ).storage.download_file(s3_key, seed_file)
+                else:
+                    download_file(known_args.seedFile, seed_file)
+                file_seeds, seed_versions = parse_seed_file(seed_file.read_text())
         else:
-            seeds += [
-                get_cleaned_url(url)
-                for url in Path(known_args.seedFile).read_text().splitlines()
-            ]
+            file_seeds, seed_versions = parse_seed_file(
+                Path(known_args.seedFile).read_text()
+            )
+        seeds += [get_cleaned_url(url) for url in file_seeds]
     warc2zim_args.append("--url")
     warc2zim_args.append(seeds[0])
 
@@ -1204,9 +1241,21 @@ def run(raw_args):
                 cancel_cleanup()
                 return EXIT_CODE_CHUNKED_COLLECTION_CONFLICT
 
+        chunk_cache = (
+            ChunkCache(
+                known_args.s3_url_with_credentials, known_args.chunk_cache_prefix
+            )
+            if known_args.s3_url_with_credentials
+            else None
+        )
+        crawler_version = get_crawler_version() if chunk_cache else ""
+        repair_dirs: list[Path] = []
+
         soft_limit_hit = False
         for index, chunk in enumerate(chunks):
             chunk_args = crawler_args
+            chunk_collection = collection
+            cache_key = None
             if len(chunks) > 1:
                 chunk_collection = f"{CHUNK_COLLECTION_PREFIX}{index:05d}"
                 chunk_dir = temp_root_dir / chunk_collection
@@ -1228,6 +1277,18 @@ def run(raw_args):
                 logger.info(
                     f"Crawling chunk {index + 1}/{len(chunks)} ({len(chunk)} seeds)"
                 )
+
+            if chunk_cache and chunk_collection:
+                cache_key = chunk_cache_key(chunk, seed_versions, crawler_version)
+                if chunk_cache.fetch(
+                    cache_key, temp_root_dir / f"collections/{chunk_collection}"
+                ):
+                    logger.info(
+                        f"Restored this chunk from the cache ({cache_key}), not "
+                        "crawling it"
+                    )
+                    continue
+
             logger.info("Running browsertrix-crawler crawl: " + " ".join(chunk_args))
             crawl = subprocess.run(chunk_args, check=False)
             if (
@@ -1257,21 +1318,45 @@ def run(raw_args):
                 cancel_cleanup()
                 return crawl.returncode
 
+            # a crawl can exit 0 having captured some pages incompletely ; repair
+            # those now, while the crawler is still around -- and, for a chunk
+            # about to be cached, before anything is stored
+            repair_dirs += repair_partial_captures(
+                crawler_args=chunk_args,
+                temp_root_dir=temp_root_dir,
+                pages_dirs=(
+                    [temp_root_dir / f"collections/{chunk_collection}/pages/"]
+                    if chunk_collection
+                    else [
+                        warc_dir.parent / "pages"
+                        for warc_dir in find_warc_dirs(temp_root_dir, collection)
+                    ]
+                ),
+                behaviors_enabled=behaviors_are_enabled(known_args.behaviors),
+                round_offset=index * MAX_REPAIR_ROUNDS,
+            )
+
+            chunk_archive = (
+                temp_root_dir / f"collections/{chunk_collection}/archive/"
+                if chunk_collection
+                else None
+            )
+            if (
+                chunk_cache
+                and cache_key
+                and not soft_limit_hit
+                and chunk_archive
+                and chunk_archive.exists()
+            ):
+                logger.info(f"Caching this chunk as {cache_key}")
+                chunk_cache.store(cache_key, chunk_archive)
+
             if soft_limit_hit:
                 # the limits are for the crawl as a whole, not for one chunk
                 logger.info("Not crawling the remaining chunks")
                 break
 
-        warc_files = find_warc_dirs(temp_root_dir, collection)
-
-        # a crawl can exit 0 having captured some pages incompletely ; repair
-        # those before converting, while the crawler is still around
-        warc_files += repair_partial_captures(
-            crawler_args=crawler_args,
-            temp_root_dir=temp_root_dir,
-            pages_dirs=[warc_dir.parent / "pages" for warc_dir in warc_files],
-            behaviors_enabled=behaviors_are_enabled(known_args.behaviors),
-        )
+        warc_files = find_warc_dirs(temp_root_dir, collection) + repair_dirs
 
     logger.info("")
     logger.info("----------")
@@ -1365,6 +1450,201 @@ def clear_crawler_dedup_state() -> None:
         )
 
 
+def seed_file_s3_key(seed_file_url: str, s3_url: str) -> str | None:
+    """The object key for a seed file living in the configured bucket, if it does
+
+    Returns `None` when the seed file is somewhere else, in which case it is
+    fetched over plain HTTP like any other URL -- which already works for a
+    public bucket. Credentials are only ever used when **both** the endpoint and
+    the bucket match the ones they were configured for: zimit must never send
+    them to a host it was not given them for.
+
+    Both S3 URL styles are recognised: path-style
+    (`https://endpoint/bucket/key`) and virtual-hosted-style
+    (`https://bucket.endpoint/key`).
+    """
+    configured = urllib.parse.urlsplit(s3_url)
+    bucket = urllib.parse.parse_qs(configured.query).get("bucketName", [None])[0]
+    if not bucket or not configured.hostname:
+        return None
+
+    seed = urllib.parse.urlsplit(seed_file_url)
+    if not seed.hostname:
+        return None
+
+    path = seed.path.lstrip("/")
+    if seed.hostname == configured.hostname:
+        prefix = f"{bucket}/"
+        if not path.startswith(prefix):
+            return None
+        # the bucket root is not an object
+        return path[len(prefix) :] or None
+    if seed.hostname == f"{bucket}.{configured.hostname}":
+        return path or None
+    return None
+
+
+def valid_chunk_cache_prefix(value: str) -> str:
+    """Normalise and check the chunk cache's key prefix
+
+    Checked at parse time rather than at upload time, so a typo fails before a
+    long crawl rather than after it.
+    """
+    prefix = value.strip().strip("/")
+    if not re.match(CHUNK_CACHE_PREFIX_RE, prefix):
+        raise ArgumentTypeError(
+            f"{value!r} is not a usable S3 key prefix: expected slash-separated "
+            "segments of letters, digits, dot, dash or underscore, each starting "
+            "with a letter or digit"
+        )
+    return prefix
+
+
+class ChunkCache:
+    """Keeps completed chunks' WARCs in S3, so a later run resumes from them
+
+    A chunk is stored only once its crawl has exited 0 and its partial captures
+    have been repaired, so nothing in the bucket is ever an incomplete capture.
+
+    Expiry is deliberately not implemented here: nothing a scraper run can do
+    would clean up keys no later run will ever look for again. A bucket lifecycle
+    expiration rule scoped to the key prefix is the right mechanism -- and it has
+    to be a lifecycle rule rather than Wasabi compliance retention, which also
+    makes objects immutable and so would break overwriting a re-crawled chunk.
+
+    The prefix is configurable because retention is a per-corpus decision: a month
+    suits a small wiki, while a corpus that takes weeks to crawl wants its chunks
+    kept far longer, and a lifecycle rule tells them apart only by prefix. Such a
+    rule should filter on the prefix *with* its trailing slash, or it would also
+    match a sibling prefix that merely starts with the same characters.
+    """
+
+    def __init__(self, s3_url: str, prefix: str = CHUNK_CACHE_PREFIX):
+        from kiwixstorage import KiwixStorage  # noqa: PLC0415
+
+        self.prefix = prefix
+        self.storage = KiwixStorage(s3_url)
+        self.storage.check_credentials(list_buckets=True, failsafe=False)
+
+    def object_key(self, cache_key: str) -> str:
+        return f"{self.prefix}/{cache_key}.tar.gz"
+
+    def fetch(self, cache_key: str, collection_dir: Path) -> bool:
+        """Restore a cached chunk's `archive/` into collection_dir, if cached
+
+        The payload holds the WARC dir under a fixed name, not under the
+        collection it was crawled as: which chunk of a run a given set of seeds
+        is depends on the run, while its contents do not.
+        """
+        key = self.object_key(cache_key)
+        if not self.storage.has_object(key):
+            return False
+        dest_dir = collection_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        archive = dest_dir / "chunk.tar.gz"
+        try:
+            self.storage.download_file(key, archive)
+            with tarfile.open(archive, "r:gz") as fh:
+                fh.extractall(path=dest_dir, filter="data")
+        except Exception as exc:
+            # a cache that cannot be read is a slow crawl, not a failed one
+            logger.warning(f"Could not restore chunk {cache_key}: {exc}")
+            return False
+        finally:
+            archive.unlink(missing_ok=True)
+        return True
+
+    def store(self, cache_key: str, source_dir: Path) -> None:
+        """Store a completed chunk's WARCs under its cache key"""
+        archive = source_dir.parent / f"{cache_key}.tar.gz"
+        try:
+            with tarfile.open(archive, "w:gz") as fh:
+                fh.add(source_dir, arcname="archive")
+            self.storage.upload_file(archive, self.object_key(cache_key))
+        except Exception as exc:
+            # failing to cache costs the next run some time, nothing more
+            logger.warning(f"Could not store chunk {cache_key}: {exc}")
+        finally:
+            archive.unlink(missing_ok=True)
+
+
+def parse_seed_file(content: str) -> tuple[list[str], dict[str, str]]:
+    """Read a seed file, returning its URLs and any per-seed versions
+
+    Two forms are accepted, and may be mixed. One URL per line is the historical
+    form. A line starting with `{` is read as JSON, `{"url": ..., "version": ...}`,
+    where `version` is **opaque**: zimit never interprets it, and only folds it
+    into the chunk cache key, so that a seed whose content changed invalidates the
+    chunk holding it. For a wiki it is naturally a revision count ; for anything
+    else it is whatever the producer of the seed file wants it to be.
+    """
+    seeds: list[str] = []
+    versions: dict[str, str] = {}
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not line.startswith("{"):
+            seeds.append(line)
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            logger.warning(f"Ignoring unparsable seed file line: {line[:100]}")
+            continue
+        url = entry.get("url")
+        if not url:
+            logger.warning(f"Ignoring seed file entry without url: {line[:100]}")
+            continue
+        seeds.append(url)
+        if entry.get("version") is not None:
+            versions[url] = str(entry["version"])
+    return seeds, versions
+
+
+def get_crawler_version() -> str:
+    """The crawler's version, which cached chunks are keyed on
+
+    Chunks hold the crawler's raw output, so a crawler upgrade must not reuse
+    them. A warc2zim upgrade must: WARCs are its input, so a conversion-side fix
+    is applied by rebuilding over the same chunks instead of re-crawling.
+    """
+    try:
+        return str(json.loads(Path(CRAWLER_PACKAGE_JSON).read_text())["version"])
+    except OSError, KeyError, json.JSONDecodeError:
+        logger.warning(
+            f"Could not read the crawler version from {CRAWLER_PACKAGE_JSON} ; "
+            "cached chunks will be keyed on an unknown version"
+        )
+        return "unknown"
+
+
+def chunk_cache_key(
+    chunk: list[str], versions: dict[str, str], crawler_version: str
+) -> str:
+    """The value that decides whether a stored chunk may be reused
+
+    Folds the chunk's membership, each seed's opaque version, and the crawler
+    version. Membership is taken in the chunk's own order, which `chunk_seeds()`
+    keeps stable.
+
+    Completeness is not folded in, because an incomplete chunk is never uploaded
+    at all: a chunk is stored only once its crawl has exited 0 and its partial
+    captures have been repaired. That matters -- neither membership nor versions
+    change when a page merely outran its load budget, so a partial chunk that did
+    reach the bucket would satisfy every later run and make the loss permanent.
+    """
+    digest = hashlib.sha256()
+    for seed in chunk:
+        digest.update(seed.encode("utf-8"))
+        digest.update(b"@")
+        digest.update(versions.get(seed, "").encode("utf-8"))
+        digest.update(b"\n")
+    digest.update(b"crawler=")
+    digest.update(crawler_version.encode("utf-8"))
+    return digest.hexdigest()[:32]
+
+
 def seed_digest(seed: str) -> int:
     """A stable 64-bit digest of a seed URL
 
@@ -1424,6 +1704,7 @@ def repair_partial_captures(
     temp_root_dir: Path,
     pages_dirs: list[Path],
     behaviors_enabled: bool,
+    round_offset: int = 0,
 ) -> list[Path]:
     """Re-crawl the pages a crawl captured incompletely, returning their WARC dirs
 
@@ -1472,7 +1753,8 @@ def repair_partial_captures(
                 logger.info("No partially captured page to repair")
             return repair_dirs
 
-        collection = f"{REPAIR_COLLECTION_PREFIX}{round_nb}"
+        # offset by the chunk, so each chunk's rounds get collections of their own
+        collection = f"{REPAIR_COLLECTION_PREFIX}{round_offset + round_nb}"
         logger.info("")
         logger.info("----------")
         logger.info(

@@ -22,6 +22,19 @@
       "description": "Crawl the seeds in chunks of about this many, each into its own collection, so that a failure costs one chunk rather than the whole crawl. Applies to seeds and seed_file alike. Defaults to 100. Set to 0 to crawl every seed in one go (not recommended).",
       "min": 0
     },
+    "s3_url_with_credentials": {
+      "type": "url",
+      "required": false,
+      "title": "S3 URL with credentials",
+      "description": "S3 bucket to cache crawled chunks in, so that a later run resumes from them instead of re-crawling. URL with credentials and bucket name. A chunk is only cached once its crawl succeeded and its partial captures were repaired. Expiry is left to a bucket lifecycle rule.",
+      "secret": true
+    },
+    "chunk_cache_prefix": {
+      "type": "string",
+      "required": false,
+      "title": "Chunk Cache Prefix",
+      "description": "S3 key prefix the chunk cache lives under. Defaults to zimit-chunk-cache. Worth setting per corpus: a bucket lifecycle rule filters on prefix, so a crawl whose chunks are expensive to rebuild can be given a longer retention than the default without affecting anything else in the bucket."
+    },
     "lang": {
       "type": "string",
       "required": false,

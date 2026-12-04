@@ -14,6 +14,7 @@ from zimscraperlib.zim import Archive
         pytest.param("/output/tests_en_onepage.zim", id="onepage"),
         pytest.param("/output/tests_en_sizesoftlimit.zim", id="sizesoftlimit"),
         pytest.param("/output/tests_en_timesoftlimit.zim", id="timesoftlimit"),
+        pytest.param("/output/tests_en_chunked.zim", id="chunked"),
     ],
 )
 def test_zim_created(filename):

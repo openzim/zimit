@@ -1,0 +1,2 @@
+http://website.test.openzim.org/
+http://website.test.openzim.org/http-return-codes.html

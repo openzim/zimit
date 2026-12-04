@@ -17,6 +17,7 @@ NORMAL_WARC2ZIM_EXIT_CODE = 100
 EXIT_CODE_WARC2ZIM_CHECK_FAILED = 101
 EXIT_CODE_SIGINT_RECEIVED = 102
 EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED = 103
+EXIT_CODE_CHUNKED_COLLECTION_CONFLICT = 104
 
 # browsertrix-crawler's own LoadState enum (util/state.ts), kept equal to its values.
 # A page that completes normally reaches BEHAVIORS_DONE ; one whose behaviors were
@@ -32,6 +33,26 @@ MAX_REPAIR_ROUNDS = 2
 # pattern find_warc_dirs() looks for, so a repair collection is never picked up by
 # that lookup: its dirs are passed to warc2zim explicitly, and in order.
 REPAIR_COLLECTION_PREFIX = "repair-"
+
+# the crawler's own redis store, which it defaults to, and the two sets in it
+# holding the URLs it has already fetched and written. Both are global to the
+# store rather than per crawl, so they are dropped between chunks. Hardcoded for
+# the same reason TEST_CRAWL_REDIS_URL is.
+CRAWLER_REDIS_URL = "redis://localhost:6379/0"
+CRAWLER_DEDUP_KEYS = ("s:writedupe", "s:fetchdupe")
+
+# collection name prefix for the chunks of a chunked crawl. Unlike the repair
+# prefix, this one *does* match the `crawl-*` pattern find_warc_dirs() looks for, so
+# every chunk's WARCs are picked up by that lookup, in chunk order.
+CHUNK_COLLECTION_PREFIX = "crawl-chunk-"
+
+# how many seeds a chunk holds, on average. Small enough that losing one costs
+# little, large enough that per-chunk overhead stays marginal: on a 1,000-page
+# crawl, restarting the browser once per chunk was 1.2% of crawl time, and the ZIM
+# is unaffected since warc2zim deduplicates by path. Nor are the WARCs much bigger:
+# the chunks share one redis store, whose set of already-written URLs is global, so
+# an asset several chunks reference is written by the first of them only.
+DEFAULT_CHUNK_SIZE = 100
 
 REQUESTS_TIMEOUT = 10
 

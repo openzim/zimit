@@ -945,9 +945,8 @@ def run(raw_args):
         known_args.customBehaviors = None
 
     crawler_args = get_crawler_cmd_line(known_args)
-    for seed in seeds:
-        crawler_args.append("--seeds")
-        crawler_args.append(seed)
+    crawler_args.append("--seedFile")
+    crawler_args.append(str(write_seed_file(seeds, temp_root_dir)))
 
     crawler_args.append("--userAgentSuffix")
     crawler_args.append(user_agent_suffix)
@@ -1243,6 +1242,24 @@ def replace_flag_value(args: list[str], flag: str, value: str) -> list[str]:
     except ValueError:
         result += [flag, value]
     return result
+
+
+def write_seed_file(seeds: list[str], dest_dir: Path) -> Path:
+    """Write the resolved seeds to a file, for the crawler's `--seedFile`
+
+    The crawler is handed a file rather than one `--seeds` argument per seed
+    because argv is bounded: `execve` limits argv plus the environment to
+    `ARG_MAX`, 2 MiB on a typical Linux host, and a 25k-seed list of
+    average-length URLs already accounts for about 1.8 MB of that. A larger seed
+    list fails with `E2BIG` and nothing in the output explains why.
+
+    The crawler splits this file on newlines and ignores empty entries, so a
+    trailing newline is safe. Order is preserved: the caller relies on the first
+    seed staying first, since it is also what warc2zim is given as `--url`.
+    """
+    seed_file = dest_dir / "seeds.txt"
+    seed_file.write_text("".join(f"{seed}\n" for seed in seeds))
+    return seed_file
 
 
 def find_warc_dirs(root_dir: Path, collection: str | None) -> list[Path]:

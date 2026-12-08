@@ -108,11 +108,18 @@ def test_user_agent():
 
 
 def test_stats_output_standard():
+    """Counts of the crawl seeded at http-return-codes.html
+
+    These depend on the *deployed* test website, not on this repository, so they
+    go stale whenever openzim/warc2zim's `test-website` tag moves and not when
+    anything here changes: a page added to that website, or a new Caddy route
+    linked from a crawled page, shifts them.
+    """
     assert json.loads(Path("/output/crawl.json").read_bytes()) == {
-        "crawled": 17,
+        "crawled": 18,
         "pending": 0,
         "pendingPages": [],
-        "total": 35,
+        "total": 36,
         "failed": 18,
         "limit": {"max": 0, "hit": False},
         "excluded": 0,
@@ -120,13 +127,13 @@ def test_stats_output_standard():
 
     # warc2zim progress counts all WARC records, not only the items it added to the ZIM
     assert json.loads(Path("/output/warc2zim.json").read_bytes()) == {
-        "processed": 143,
-        "total": 143,
+        "processed": 146,
+        "total": 146,
     }
 
     assert json.loads(Path("/output/stats.json").read_bytes()) == {
-        "done": 143,
-        "total": 143,
+        "done": 146,
+        "total": 146,
         "partialZim": False,
     }
 

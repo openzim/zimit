@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Update the integration test's expected crawl counts: the test website gained a `/404-response-with-content` route, linked from `http-return-codes.html` and hence crawled, when openzim/warc2zim's `test-website` tag was moved to deploy it (openzim/warc2zim#506)
 - Give `chunk_size`, `s3_url_with_credentials` and `chunk_cache_prefix` an `alias` in `offliner-definition.json`. Zimfarm camelCases a key that has no alias, so it was sending `--chunkSize`, `--s3UrlWithCredentials` and `--chunkCachePrefix`, none of which zimit defines ; unknown arguments are forwarded to warc2zim, so a task died in the early warc2zim argument check over an unrecognised argument instead of chunking or caching (#633)
 - Drop `replay_viewer_source` from `offliner-definition.json`: it has been offered since the definition's first commit and is implemented in neither zimit nor warc2zim, so setting it could only ever fail the task (#633)
 - Pass the seed list to Browsertrix Crawler as a `--seedFile` instead of one `--seeds` argument per seed ; `argv` plus the environment is bounded by `ARG_MAX` (2 MiB on a typical Linux host) and a 25k-seed list already accounted for ~1.8 MB of it, so a larger seed list failed with `E2BIG` and nothing explained why (#626)

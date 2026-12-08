@@ -925,6 +925,13 @@
       "description": "URL to a CSS file to inject into pages",
       "alias": "custom-css"
     },
+    "directory_redirect_forms": {
+      "type": "string",
+      "required": false,
+      "title": "Directory redirect forms",
+      "description": "Forms a directory URL may take on the website, most canonical first, e.g. `/,index.html`: every form missing from the ZIM gets a redirect to the first one which is present, instead of 404'ing although the website answered it. Disabled by default.",
+      "alias": "directory-redirect-forms"
+    },
     "charsets_to_try": {
       "type": "string",
       "required": false,

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move zimit's own exit codes to a dedicated 100+ range so they never collide with Browsertrix Crawler's own exit codes (#604)
 
 ### Fixed
+- Accept `--scopeIncludeRx` and `--scopeExcludeRx` more than once, as the README says, and forward every occurrence to Browsertrix Crawler ; only the last one was kept, so the earlier regexes were silently dropped from the crawl scope (#623)
 
 - Update the integration test's expected crawl counts: the test website gained a `/404-response-with-content` route, linked from `http-return-codes.html` and hence crawled, when openzim/warc2zim's `test-website` tag was moved to deploy it (openzim/warc2zim#506)
 - Give `chunk_size`, `s3_url_with_credentials` and `chunk_cache_prefix` an `alias` in `offliner-definition.json`. Zimfarm camelCases a key that has no alias, so it was sending `--chunkSize`, `--s3UrlWithCredentials` and `--chunkCachePrefix`, none of which zimit defines ; unknown arguments are forwarded to warc2zim, so a task died in the early warc2zim argument check over an unrecognised argument instead of chunking or caching (#633)

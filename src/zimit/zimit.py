@@ -293,12 +293,16 @@ def run(raw_args):
     parser.add_argument(
         "--scopeIncludeRx",
         help="Regex of page URLs that should be included in the crawl (defaults to "
-        "the immediate directory of URL)",
+        "the immediate directory of URL). Can be specified multiple times: a URL "
+        "matching any of them is included",
+        action="append",
     )
 
     parser.add_argument(
         "--scopeExcludeRx",
-        help="Regex of page URLs that should be excluded from the crawl",
+        help="Regex of page URLs that should be excluded from the crawl. Can be "
+        "specified multiple times: a URL matching any of them is excluded",
+        action="append",
     )
 
     parser.add_argument(
@@ -2020,18 +2024,21 @@ def get_crawler_cmd_line(args):
                 continue
         if value is None or (isinstance(value, bool) and value is False):
             continue
-        node_cmd.append(
-            "--"
-            + (
-                "sizeLimit"
-                if arg in ["sizeSoftLimit", "sizeHardLimit"]
-                else "timeLimit"
-                if arg in ["timeSoftLimit", "timeHardLimit"]
-                else arg
-            )
+        flag = "--" + (
+            "sizeLimit"
+            if arg in ["sizeSoftLimit", "sizeHardLimit"]
+            else "timeLimit"
+            if arg in ["timeSoftLimit", "timeHardLimit"]
+            else arg
         )
-        if not isinstance(value, bool):
-            node_cmd.append(str(value))
+        if isinstance(value, bool):
+            node_cmd.append(flag)
+        elif isinstance(value, list):
+            # repeatable argument: the crawler collects each occurrence into an array
+            for item in value:
+                node_cmd += [flag, str(item)]
+        else:
+            node_cmd += [flag, str(value)]
 
     return node_cmd
 

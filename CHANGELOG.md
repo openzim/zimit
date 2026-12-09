@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Move zimit's own exit codes to a dedicated 100+ range so they never collide with Browsertrix Crawler's own exit codes (#604)
 
+### Removed
+- Drop `--dedupPolicy` (and `dedup_policy` from `offliner-definition.json`). Browsertrix Crawler only ever handed it to pywb, removed it in 1.6.3 once pywb was gone (webrecorder/browsertrix-crawler#847), and ignores unknown options, so it has had no effect for several crawler releases. Passing it now fails, like any other argument warc2zim does not know (#635)
 ### Fixed
+- Stop passing `--collection` twice to Browsertrix Crawler: it appeared twice in the list of forwarded arguments, and yargs turns a repeated string option into an array, so a non-chunked crawl given `--collection` crashed the crawler with `filename.replace is not a function` (#635)
+- Check in the integration tests that every flag zimit forwards to Browsertrix Crawler is one `crawl --help` lists, and is forwarded only once ; the crawler ignores unknown options, so nothing else catches a renamed or dropped one (#635)
 
 - Update the integration test's expected crawl counts: the test website gained a `/404-response-with-content` route, linked from `http-return-codes.html` and hence crawled, when openzim/warc2zim's `test-website` tag was moved to deploy it (openzim/warc2zim#506)
 - Give `chunk_size`, `s3_url_with_credentials` and `chunk_cache_prefix` an `alias` in `offliner-definition.json`. Zimfarm camelCases a key that has no alias, so it was sending `--chunkSize`, `--s3UrlWithCredentials` and `--chunkCachePrefix`, none of which zimit defines ; unknown arguments are forwarded to warc2zim, so a task died in the early warc2zim argument check over an unrecognised argument instead of chunking or caching (#633)

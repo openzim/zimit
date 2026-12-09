@@ -749,26 +749,6 @@
       "description": "If >0, amount of time to sleep (in seconds) after behaviors before moving on to next page. Default is 0.",
       "min": 0
     },
-    "dedup_policy": {
-      "type": "string-enum",
-      "required": false,
-      "title": "Dedup Policy",
-      "description": "Deduplication policy. One of skip, revisit or keep. Default is skip",
-      "choices": [
-        {
-          "title": "Skip",
-          "value": "skip"
-        },
-        {
-          "title": "Revisit",
-          "value": "revisit"
-        },
-        {
-          "title": "Keep",
-          "value": "keep"
-        }
-      ]
-    },
     "screenshot": {
       "type": "string",
       "required": false,

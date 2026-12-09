@@ -1,11 +1,16 @@
 import glob
 import json
 import os
+import re
+import subprocess
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
 from warcio import ArchiveIterator
 from zimscraperlib.zim import Archive
+
+from zimit.zimit import get_crawler_cmd_line
 
 
 @pytest.mark.parametrize(
@@ -153,3 +158,53 @@ def test_stats_output_softlimit(filename):
     assert "total" in content
     assert "partialZim" in content
     assert content["partialZim"]
+
+
+class EveryArgSet(Namespace):
+    """A parsed command line on which every argument is set
+
+    Any attribute not explicitly assigned reads as a non-empty string, so
+    get_crawler_cmd_line() forwards every argument it knows about.
+    """
+
+    def __getattr__(self, name: str) -> str:
+        return "1"
+
+
+def test_crawler_accepts_every_forwarded_flag():
+    """Every flag zimit puts on the crawler command line must be one it knows
+
+    Browsertrix Crawler's yargs parser is not strict: an unknown option is
+    silently ignored, so a flag the crawler renamed or dropped (as it did
+    --dedupPolicy) would keep being accepted by zimit and have no effect.
+    This checks the *output* of get_crawler_cmd_line(), so that the renames it
+    applies on the way out (sizeSoftLimit -> sizeLimit, ...) are accounted for.
+    """
+    crawler_help = subprocess.run(
+        ["crawl", "--help"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    accepted = set(re.findall(r"--([A-Za-z][\w-]*)", crawler_help))
+    # sanity check that the help was actually parsed
+    assert {"seedFile", "scopeExcludeRx", "sizeLimit"} <= accepted
+
+    # the soft and hard variants of each limit are mutually exclusive in zimit's
+    # parser, and both become the same crawler flag, so only one can be set
+    every_arg_set = EveryArgSet(sizeHardLimit=None, timeHardLimit=None)
+    forwarded_list = [
+        arg[2:] for arg in get_crawler_cmd_line(every_arg_set) if arg.startswith("--")
+    ]
+    assert forwarded_list, "get_crawler_cmd_line() forwarded nothing"
+    # yargs turns a repeated string option into an array, which the crawler does
+    # not expect (a doubled --collection crashes it)
+    duplicates = {name for name in forwarded_list if forwarded_list.count(name) > 1}
+    assert not duplicates, "zimit forwards these flags more than once: " + ", ".join(
+        sorted(duplicates)
+    )
+    forwarded = set(forwarded_list)
+    assert not forwarded - accepted, (
+        "zimit forwards flags that browsertrix-crawler does not accept: "
+        + ", ".join(sorted(forwarded - accepted))
+    )

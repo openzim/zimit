@@ -34,12 +34,24 @@ MAX_REPAIR_ROUNDS = 2
 # that lookup: its dirs are passed to warc2zim explicitly, and in order.
 REPAIR_COLLECTION_PREFIX = "repair-"
 
-# the crawler's own redis store, which it defaults to, and the two sets in it
-# holding the URLs it has already fetched and written. Both are global to the
-# store rather than per crawl, so they are dropped between chunks. Hardcoded for
-# the same reason TEST_CRAWL_REDIS_URL is.
-CRAWLER_REDIS_URL = "redis://localhost:6379/0"
-CRAWLER_DEDUP_KEYS = ("s:writedupe", "s:fetchdupe")
+# the crawler keeps the URLs it has already fetched and written in two redis sets
+# (`s:fetchdupe` and `s:writedupe`), global to the store rather than scoped to one
+# crawl, so they are dropped between chunks. There is no server to drop them from,
+# though: the crawler spawns its own redis-server per crawl and kills it as it
+# exits (`process.on("exit")` in its crawler.ts). What carries the sets into the
+# next crawl is the dump redis writes while shutting down and reloads at startup,
+# so that dump is what gets dropped. redis is spawned with no config file and its
+# cwd set to Node's `os.tmpdir()`, hence its own default dump name, in TMPDIR (or
+# TMP, or TEMP, in Node's order of preference) or else /tmp.
+REDIS_DUMP_FILENAME = "dump.rdb"
+REDIS_TMPDIR_VARS = ("TMPDIR", "TMP", "TEMP")
+
+# the dump is only final once the server writing it is gone, which is a moment
+# after the crawler that spawned it has exited, so it is waited for. `comm` is
+# what identifies that process: redis rewrites its argv to "redis-server *:6379",
+# leaving the name the kernel reports untouched.
+REDIS_SERVER_COMM = "redis-server"
+REDIS_SHUTDOWN_TIMEOUT = 30.0
 
 # collection name prefix for the chunks of a chunked crawl. Unlike the repair
 # prefix, this one *does* match the `crawl-*` pattern find_warc_dirs() looks for, so

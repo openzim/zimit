@@ -7,6 +7,7 @@ and then calls the Node based driver
 import atexit
 import hashlib
 import json
+import os
 import re
 import shutil
 import signal
@@ -33,9 +34,7 @@ from zimit.constants import (
     CHUNK_CACHE_PREFIX_RE,
     CHUNK_COLLECTION_PREFIX,
     CRAWL_SHARE,
-    CRAWLER_DEDUP_KEYS,
     CRAWLER_PACKAGE_JSON,
-    CRAWLER_REDIS_URL,
     DEFAULT_CHUNK_SIZE,
     EXIT_CODE_CHUNKED_COLLECTION_CONFLICT,
     EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT,
@@ -47,6 +46,10 @@ from zimit.constants import (
     MAX_REPAIR_ROUNDS,
     NORMAL_WARC2ZIM_EXIT_CODE,
     PROGRESS_TOTAL,
+    REDIS_DUMP_FILENAME,
+    REDIS_SERVER_COMM,
+    REDIS_SHUTDOWN_TIMEOUT,
+    REDIS_TMPDIR_VARS,
     REPAIR_COLLECTION_PREFIX,
     logger,
 )
@@ -1336,6 +1339,10 @@ def run(raw_args):
         repair_dirs: list[Path] = []
 
         soft_limit_hit = False
+        # whether a crawl has written to the crawler's dedup sets since they were
+        # last dropped. Until one has there is nothing to drop, and no redis
+        # shutdown to wait for -- a chunk restored from the cache runs no crawler
+        dedup_state_dirty = False
         for index, chunk in enumerate(chunks):
             chunk_args = crawler_args
             chunk_collection = collection
@@ -1354,9 +1361,6 @@ def run(raw_args):
                 chunk_args = replace_flag_value(
                     chunk_args, "--collection", chunk_collection
                 )
-                # so that this chunk captures everything its pages reference,
-                # rather than only what earlier chunks had not already written
-                clear_crawler_dedup_state()
                 logger.info("")
                 logger.info(
                     f"Crawling chunk {index + 1}/{len(chunks)} ({len(chunk)} seeds)"
@@ -1375,8 +1379,16 @@ def run(raw_args):
                         watcher.chunk_completed()
                     continue
 
+            if dedup_state_dirty:
+                # so that this chunk captures everything its pages reference,
+                # rather than only what earlier chunks had not already written
+                clear_crawler_dedup_state()
+                dedup_state_dirty = False
+
             logger.info("Running browsertrix-crawler crawl: " + " ".join(chunk_args))
             crawl = subprocess.run(chunk_args, check=False)
+            dedup_state_dirty = True
+
             if (
                 crawl.returncode == EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT
                 and known_args.sizeSoftLimit
@@ -1498,8 +1510,33 @@ def replace_flag_value(args: list[str], flag: str, value: str) -> list[str]:
     return result
 
 
-def clear_crawler_dedup_state() -> None:
-    """Drop the crawler's cross-crawl dedup sets, so the next chunk stands alone
+def crawler_redis_dump() -> Path:
+    """The dump the crawler's next redis would load, carrying the dedup sets over
+
+    redis is spawned by the crawler with its cwd set to Node's `os.tmpdir()` and
+    no config file, so the dump lands there under redis' own default name.
+    `os.tmpdir()` is TMPDIR, TMP or TEMP, in that order, falling back to /tmp.
+    """
+    for variable in REDIS_TMPDIR_VARS:
+        value = os.environ.get(variable)
+        if value:
+            return Path(value.rstrip("/")) / REDIS_DUMP_FILENAME
+    return Path("/tmp") / REDIS_DUMP_FILENAME  # noqa: S108
+
+
+def redis_server_is_running(*, proc: Path = Path("/proc")) -> bool:
+    """Whether a redis-server process is alive, by the name the kernel reports"""
+    for pid_dir in proc.glob("[0-9]*"):
+        try:
+            if (pid_dir / "comm").read_text().strip() == REDIS_SERVER_COMM:
+                return True
+        except OSError:  # a process which went away, or is not ours to read
+            continue
+    return False
+
+
+def clear_crawler_dedup_state(*, timeout: float = REDIS_SHUTDOWN_TIMEOUT) -> None:
+    """Drop the crawler's cross-chunk dedup sets, so the next chunk stands alone
 
     The crawler keeps the URLs it has already fetched and written in redis, in
     sets that are global to the store rather than scoped to one crawl. Left alone,
@@ -1513,29 +1550,39 @@ def clear_crawler_dedup_state() -> None:
     WARC bytes on a 1,000-page crawl, and nothing at all in the ZIM, which
     warc2zim deduplicates by path) and makes every chunk valid on its own.
 
+    There is no server to drop them from: the crawler spawns its own redis-server
+    and kills it as it exits, so between two crawls nothing is listening. What
+    carries the sets over is the dump redis writes while shutting down, which its
+    successor reloads, so removing that dump is what empties the next chunk's
+    sets. It takes the rest of the store with it -- page queues keyed by the
+    crawlId of a chunk already crawled, which nothing reads again.
+
+    The dump is only final once the server writing it is gone, and that is a
+    moment after the crawler which spawned it has exited: a dump removed while
+    redis is still shutting down is simply written again.
+
     Best effort: if this fails the crawl is still correct, its chunks merely stay
     interdependent, so it warns rather than failing.
     """
-    redis_cli = shutil.which("redis-cli")
-    if not redis_cli:
+    deadline = time.monotonic() + timeout
+    while redis_server_is_running() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if redis_server_is_running():
         logger.warning(
-            "redis-cli not found, leaving the crawler dedup state alone: this "
-            "chunk will not capture what an earlier one already wrote"
+            f"A redis-server is still running after {timeout}s, leaving the "
+            "crawler dedup state alone: this chunk will not capture what an "
+            "earlier one already wrote"
         )
         return
+
+    dump = crawler_redis_dump()
     try:
-        result = subprocess.run(
-            [redis_cli, "-u", CRAWLER_REDIS_URL, "del", *CRAWLER_DEDUP_KEYS],
-            check=False,
-            capture_output=True,
-        )
+        dump.unlink(missing_ok=True)
     except OSError as exc:
-        logger.warning(f"Could not clear the crawler dedup state: {exc}")
-        return
-    if result.returncode != 0:
         logger.warning(
-            "Could not clear the crawler dedup state: "
-            f"{result.stderr.decode(errors='replace').strip()}"
+            f"Could not remove the crawler redis dump at {dump} ({exc}), leaving "
+            "the crawler dedup state alone: this chunk will not capture what an "
+            "earlier one already wrote"
         )
 
 

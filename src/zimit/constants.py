@@ -69,6 +69,13 @@ CRAWLER_PACKAGE_JSON = "/app/package.json"
 # an asset several chunks reference is written by the first of them only.
 DEFAULT_CHUNK_SIZE = 100
 
+# zimit progress is reported on a fixed scale rather than as a page count: a
+# chunked crawl only learns how many pages a chunk holds by crawling it, so page
+# counts cannot add up to a total known in advance. The crawl is most of the
+# workload, the conversion of its WARCs to a ZIM the rest.
+PROGRESS_TOTAL = 100
+CRAWL_SHARE = 0.9
+
 REQUESTS_TIMEOUT = 10
 
 logger = getLogger(name="zimit", level=logging.INFO)

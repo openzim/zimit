@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from argparse import ArgumentParser, ArgumentTypeError
 from http import HTTPStatus
-from multiprocessing import Process
+from multiprocessing import Process, Value
 from pathlib import Path
 
 import inotify
@@ -32,6 +32,7 @@ from zimit.constants import (
     CHUNK_CACHE_PREFIX,
     CHUNK_CACHE_PREFIX_RE,
     CHUNK_COLLECTION_PREFIX,
+    CRAWL_SHARE,
     CRAWLER_DEDUP_KEYS,
     CRAWLER_PACKAGE_JSON,
     CRAWLER_REDIS_URL,
@@ -45,6 +46,7 @@ from zimit.constants import (
     LOAD_STATE_EXTRACTION_DONE,
     MAX_REPAIR_ROUNDS,
     NORMAL_WARC2ZIM_EXIT_CODE,
+    PROGRESS_TOTAL,
     REPAIR_COLLECTION_PREFIX,
     logger,
 )
@@ -60,34 +62,57 @@ TEST_CRAWL_COLLECTION = "warc2zim-test"
 TEST_CRAWL_REDIS_URL = "redis://localhost:6379/1"
 
 
-def crawl_conv(data):
-    """Convert crawler progress into zimit progress
+def crawl_progress(*, in_chunk: float, chunks_done: int, chunks_total: int) -> dict:
+    """zimit progress of a crawl `chunks_done` chunks and `in_chunk` of one in
 
-    We consider crawl to be 90% of the workload so total = crawl_total * 90%
+    Chunks weigh the same, since each holds about as many seeds, so a crawl is as
+    far along as the chunks behind it, plus wherever the running one has reached
+    inside its own slice. The crawl as a whole is `CRAWL_SHARE` of the workload.
     """
+    fraction = min((chunks_done + in_chunk) / max(chunks_total, 1), 1.0)
     return {
-        "done": data["crawled"],
-        "total": int(data["total"] / 0.9),
+        "done": round(PROGRESS_TOTAL * CRAWL_SHARE * fraction),
+        "total": PROGRESS_TOTAL,
     }
 
 
-def warc2zim_conv(data):
+def crawl_conv(data, *, chunks_done: int = 0, chunks_total: int = 1) -> dict:
+    """Convert crawler progress into zimit progress
+
+    The crawler reports on the crawl it is running, which in a chunked crawl is
+    one chunk: its counts restart from zero at every chunk, and at every repair
+    round, so they only say where the crawl as a whole stands once placed within
+    the chunk being crawled -- hence the chunk counters.
+
+    A page the crawler gave up on is as settled as one it captured, so both
+    count: a crawl where most pages fail is progressing just as truly.
+    """
+    total = data["total"]
+    settled = data["crawled"] + data.get("failed", 0)
+    return crawl_progress(
+        in_chunk=min(settled / total, 1.0) if total else 0.0,
+        chunks_done=chunks_done,
+        chunks_total=chunks_total,
+    )
+
+
+def warc2zim_conv(data) -> dict:
     """Convert warc2zim progress into zimit progress
 
-    We consider warc2zim to be 10% of the workload so warc2zim_total = 10% and
-    total = 90 + warc2zim_total * 10%
+    Conversion is the remaining `1 - CRAWL_SHARE` of the workload, on the same
+    scale as crawl_progress(), so it starts where a complete crawl leaves off.
     """
+    total = data["total"]
+    processed = data["processed"] / total if total else 0.0
     return {
-        "done": int(
-            data["total"] * (0.9 + (float(data["processed"]) / data["total"]) / 10)
-        ),
-        "total": data["total"],
+        "done": round(PROGRESS_TOTAL * (CRAWL_SHARE + (1 - CRAWL_SHARE) * processed)),
+        "total": PROGRESS_TOTAL,
     }
 
 
 class ProgressFileWatcher:
     def __init__(
-        self, crawl_stats_path: Path, warc2zim_stats_path, zimit_stats_path: Path
+        self, crawl_stats_path: Path, warc2zim_stats_path: Path, zimit_stats_path: Path
     ):
         self.crawl_stats_path = crawl_stats_path
         self.warc2zim_stats_path = warc2zim_stats_path
@@ -98,11 +123,55 @@ class ProgressFileWatcher:
         self.warc2zim_stats_path.touch()
         self.process = None
 
+        # the watcher runs in its own process, while the chunk boundaries it weighs
+        # the crawler's counts by are known to the parent only -- which writes
+        # progress of its own at those boundaries. Hence shared memory, for the
+        # counters and for the highest progress written so far alike.
+        self.chunks_total = Value("i", 1)
+        self.chunks_done = Value("i", 0)
+        self.highest_done = Value("i", 0)
+
     def stop(self):
         if not self.process:
             return
         self.process.join(0.1)
         self.process.terminate()
+
+    def set_chunks_total(self, chunks_total: int):
+        """Declare how many chunks the crawl is split into"""
+        self.chunks_total.value = chunks_total
+
+    def chunk_completed(self):
+        """Account for one chunk being done, crawled or restored from the cache
+
+        A chunk restored from the cache runs no crawler, hence writes no stats
+        file, so without this nothing would move progress for it.
+        """
+        with self.chunks_done.get_lock():
+            self.chunks_done.value += 1
+            chunks_done = self.chunks_done.value
+        self.write_progress(
+            crawl_progress(
+                in_chunk=0,
+                chunks_done=chunks_done,
+                chunks_total=self.chunks_total.value,
+            )
+        )
+
+    def write_progress(self, progress: dict):
+        """Write zimit progress, never below what has already been written
+
+        The crawler's counts restart from zero at each chunk and at each repair
+        round, which says nothing about the crawl as a whole, so a conversion of
+        them can come out below progress a consumer has already seen. Holding the
+        lock over the write also keeps this process' writes and the watcher's from
+        interleaving in the file.
+        """
+        with self.highest_done.get_lock():
+            progress["done"] = max(progress["done"], self.highest_done.value)
+            self.highest_done.value = progress["done"]
+            with open(self.zimit_stats_path, "w") as ofh:
+                json.dump(progress, ofh)
 
     def watch(self):
         self.process = Process(
@@ -110,33 +179,39 @@ class ProgressFileWatcher:
             args=(
                 str(self.crawl_stats_path),
                 str(self.warc2zim_stats_path),
-                str(self.zimit_stats_path),
             ),
         )
         self.process.daemon = True
         self.process.start()
 
-    def inotify_watcher(self, crawl_fpath: str, warc2zim_fpath: str, zimit_fpath: str):
+    def inotify_watcher(self, crawl_fpath: str, warc2zim_fpath: str):
         ino = inotify.adapters.Inotify()
         ino.add_watch(crawl_fpath, inotify.constants.IN_MODIFY)  # pyright: ignore
         ino.add_watch(warc2zim_fpath, inotify.constants.IN_MODIFY)  # pyright: ignore
 
         for _, _, fpath, _ in ino.event_gen(yield_nones=False):  # pyright: ignore
-            func = {crawl_fpath: crawl_conv, warc2zim_fpath: warc2zim_conv}.get(fpath)
-            if not func:
+            if fpath not in (crawl_fpath, warc2zim_fpath):
                 continue
             # open input and output separatly as to not clear output on error
             with open(fpath) as ifh:
                 try:
-                    out = func(json.load(ifh))
+                    data = json.load(ifh)
+                    out = (
+                        crawl_conv(
+                            data,
+                            chunks_done=self.chunks_done.value,
+                            chunks_total=self.chunks_total.value,
+                        )
+                        if fpath == crawl_fpath
+                        else warc2zim_conv(data)
+                    )
                 except Exception:  # nosec # noqa: S112
                     # simply ignore progress update should an error arise
                     # might be malformed input for instance
                     continue
                 if not out:
                     continue
-                with open(zimit_fpath, "w") as ofh:
-                    json.dump(out, ofh)
+            self.write_progress(out)
 
 
 class ConversionHeartbeat:
@@ -525,8 +600,10 @@ def run(raw_args):
 
     parser.add_argument(
         "--statsFilename",
-        help="If set, output crawl stats as JSON to this file. Relative filename "
-        "resolves to output directory, see --output.",
+        help="If set, output crawl stats as JSON to this file. These are the stats "
+        "of the crawl the crawler is running, which in a chunked crawl is one "
+        "chunk, see --chunk-size ; --zimit-progress-file reports on the run as a "
+        "whole. Relative filename resolves to output directory, see --output.",
     )
 
     parser.add_argument(
@@ -1120,6 +1197,7 @@ def run(raw_args):
         zimit_stats_file.parent.mkdir(parents=True, exist_ok=True)
     zimit_stats_file.unlink(missing_ok=True)
 
+    watcher: ProgressFileWatcher | None = None
     if known_args.zimit_progress_file:
         # setup inotify crawler progress watcher
         watcher = ProgressFileWatcher(
@@ -1242,6 +1320,11 @@ def run(raw_args):
                 cancel_cleanup()
                 return EXIT_CODE_CHUNKED_COLLECTION_CONFLICT
 
+        if watcher:
+            # progress is weighed by chunk, the crawler only reporting on the one
+            # it is crawling
+            watcher.set_chunks_total(len(chunks))
+
         chunk_cache = (
             ChunkCache(
                 known_args.s3_url_with_credentials, known_args.chunk_cache_prefix
@@ -1288,6 +1371,8 @@ def run(raw_args):
                         f"Restored this chunk from the cache ({cache_key}), not "
                         "crawling it"
                     )
+                    if watcher:
+                        watcher.chunk_completed()
                     continue
 
             logger.info("Running browsertrix-crawler crawl: " + " ".join(chunk_args))
@@ -1351,6 +1436,9 @@ def run(raw_args):
             ):
                 logger.info(f"Caching this chunk as {cache_key}")
                 chunk_cache.store(cache_key, chunk_archive)
+
+            if watcher:
+                watcher.chunk_completed()
 
             if soft_limit_hit:
                 # the limits are for the crawl as a whole, not for one chunk

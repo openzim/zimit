@@ -131,9 +131,25 @@ def test_stats_output_standard():
         "total": 146,
     }
 
+    # zimit progress is reported on a fixed 0-100 scale, the crawl accounting for
+    # the first 90 of it and the conversion for the rest
     assert json.loads(Path("/output/stats.json").read_bytes()) == {
-        "done": 146,
-        "total": 146,
+        "done": 100,
+        "total": 100,
+        "partialZim": False,
+    }
+
+
+def test_stats_output_chunked():
+    """A chunked crawl reaches the end of the scale just like a single-chunk one
+
+    Each chunk reports its own crawl from zero, so a conversion of the crawler's
+    counts taken at face value would have left progress wherever the last chunk's
+    own crawl happened to end.
+    """
+    assert json.loads(Path("/output/stats_chunked.json").read_bytes()) == {
+        "done": 100,
+        "total": 100,
         "partialZim": False,
     }
 

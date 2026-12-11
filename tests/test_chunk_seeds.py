@@ -1,4 +1,5 @@
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -229,3 +230,57 @@ def test_redis_server_is_running_reads_the_kernel_process_name(tmp_path):
     (tmp_path / "42" / "comm").write_text("redis-sentinel\n")
 
     assert not redis_server_is_running(proc=tmp_path)
+
+
+def test_crawler_is_not_started_while_a_redis_still_holds_the_port(monkeypatch):
+    """The crawler only tries to start redis once, so the port must be free
+
+    `launchRedis()` is called a single time from `bootstrap()`, while
+    `initRedisWaitForSuccess()` retries connecting forever. A crawl launched
+    while the previous one's redis still holds 6379 fails to bind and then waits
+    for a server that never arrives.
+    """
+    checks = [True, True, False]
+    monkeypatch.setattr(
+        app, "redis_server_is_running", lambda: checks.pop(0) if checks else False
+    )
+    monkeypatch.setattr(app.time, "sleep", lambda _: None)
+    ran = []
+
+    def fake_run(args, **_):
+        # by the time the crawler starts, nothing may hold the port
+        assert not app.redis_server_is_running()
+        ran.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = app.run_crawler(["crawl", "--collection", "x"])
+
+    assert result.returncode == 0
+    assert ran == [["crawl", "--collection", "x"]]
+    assert checks == []  # it waited through both busy checks
+
+
+def test_crawler_is_started_anyway_if_redis_never_stops(monkeypatch):
+    """A crawl that connects to someone else's redis beats not crawling at all"""
+    monkeypatch.setattr(app, "wait_for_crawler_redis_to_stop", lambda: False)
+    ran = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **_: (ran.append(args), subprocess.CompletedProcess(args, 0))[1],
+    )
+
+    assert app.run_crawler(["crawl"]).returncode == 0
+    assert ran == [["crawl"]]
+
+
+def test_wait_for_crawler_redis_to_stop_reports_whether_it_stopped(monkeypatch):
+    monkeypatch.setattr(app.time, "sleep", lambda _: None)
+
+    monkeypatch.setattr(app, "redis_server_is_running", lambda: False)
+    assert app.wait_for_crawler_redis_to_stop() is True
+
+    monkeypatch.setattr(app, "redis_server_is_running", lambda: True)
+    assert app.wait_for_crawler_redis_to_stop(timeout=0.01) is False

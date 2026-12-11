@@ -1137,8 +1137,7 @@ def run(raw_args):
             "Running a single-page test crawl, to catch most warc2zim failures "
             "before running the full crawl"
         )
-        logger.info("Running: " + " ".join(test_crawler_args))
-        test_crawl = subprocess.run(test_crawler_args, check=False)
+        test_crawl = run_crawler(test_crawler_args)
         if test_crawl.returncode != 0:
             logger.error(
                 f"Test crawl returned an error: {test_crawl.returncode}, scraper "
@@ -1385,8 +1384,7 @@ def run(raw_args):
                 clear_crawler_dedup_state()
                 dedup_state_dirty = False
 
-            logger.info("Running browsertrix-crawler crawl: " + " ".join(chunk_args))
-            crawl = subprocess.run(chunk_args, check=False)
+            crawl = run_crawler(chunk_args)
             dedup_state_dirty = True
 
             if (
@@ -1535,6 +1533,41 @@ def redis_server_is_running(*, proc: Path = Path("/proc")) -> bool:
     return False
 
 
+def wait_for_crawler_redis_to_stop(*, timeout: float = REDIS_SHUTDOWN_TIMEOUT) -> bool:
+    """Wait until no redis-server is running, returning whether it stopped
+
+    The crawler starts its own redis and kills it as it exits, but it only ever
+    tries once: `launchRedis()` is called a single time from `bootstrap()`, while
+    `initRedisWaitForSuccess()` retries *connecting* forever. A crawl launched
+    while the previous one's redis still holds port 6379 therefore fails to bind,
+    and then waits for a server that will never arrive.
+
+    Measured in the crawler image, the port becomes reusable about 200ms after
+    the previous redis is signalled, and starting a second redis immediately
+    after signalling the first fails to bind 10 times out of 10. Chunked crawling
+    and the repair rounds make such back-to-back launches routine, and one lost
+    race hangs the scraper indefinitely -- observed as 17 hours of `Waiting for
+    redis at redis://localhost:6379/0`, once a second, on a repair crawl launched
+    in the same second as the chunk crawl before it.
+    """
+    deadline = time.monotonic() + timeout
+    while redis_server_is_running() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return not redis_server_is_running()
+
+
+def run_crawler(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run one crawler invocation, once it can start a redis of its own"""
+    if not wait_for_crawler_redis_to_stop():
+        logger.warning(
+            f"A redis-server is still running after {REDIS_SHUTDOWN_TIMEOUT}s ; "
+            "starting the crawler anyway, which will use that server rather than "
+            "one of its own"
+        )
+    logger.info("Running: " + " ".join(args))
+    return subprocess.run(args, check=False)
+
+
 def clear_crawler_dedup_state(*, timeout: float = REDIS_SHUTDOWN_TIMEOUT) -> None:
     """Drop the crawler's cross-chunk dedup sets, so the next chunk stands alone
 
@@ -1564,10 +1597,7 @@ def clear_crawler_dedup_state(*, timeout: float = REDIS_SHUTDOWN_TIMEOUT) -> Non
     Best effort: if this fails the crawl is still correct, its chunks merely stay
     interdependent, so it warns rather than failing.
     """
-    deadline = time.monotonic() + timeout
-    while redis_server_is_running() and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if redis_server_is_running():
+    if not wait_for_crawler_redis_to_stop(timeout=timeout):
         logger.warning(
             f"A redis-server is still running after {timeout}s, leaving the "
             "crawler dedup state alone: this chunk will not capture what an "
@@ -1908,8 +1938,7 @@ def repair_partial_captures(
         repair_args = replace_flag_value(repair_args, "--depth", "0")
         repair_args = replace_flag_value(repair_args, "--collection", collection)
 
-        logger.info("Running: " + " ".join(repair_args))
-        repair = subprocess.run(repair_args, check=False)
+        repair = run_crawler(repair_args)
         if repair.returncode != 0:
             # a failed repair leaves the crawl exactly as it was, which is a
             # usable ZIM with a few incomplete pages, so this is not fatal

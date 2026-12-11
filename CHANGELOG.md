@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Upgrade to browsertrix crawler 1.15.5. A crawl which skips every page -- all of them excluded, or disallowed by robots.txt -- now exits 2 (its new `AllPagesSkipped`) instead of 1, and a seed disallowed by robots.txt is logged as an error rather than at debug level ; such a crawl was already fatal for zimit and remains so. Chunks cached by an earlier run are re-crawled, since their cache key includes the crawler version (#648)
 - Move zimit's own exit codes to a dedicated 100+ range so they never collide with Browsertrix Crawler's own exit codes (#604)
 
 ### Fixed

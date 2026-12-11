@@ -932,6 +932,13 @@
       "description": "Forms a directory URL may take on the website, most canonical first, e.g. `/,index.html`: every form missing from the ZIM gets a redirect to the first one which is present, instead of 404'ing although the website answered it. Disabled by default.",
       "alias": "directory-redirect-forms"
     },
+    "zim_exclude_regex": {
+      "type": "string",
+      "required": false,
+      "title": "ZIM Exclude Regex",
+      "description": "Regex of ZIM paths to exclude from the ZIM, matched against the full normalized ZIM path including the internal `-/` replay prefix. Can be repeated.",
+      "alias": "zim-exclude-regex"
+    },
     "charsets_to_try": {
       "type": "string",
       "required": false,

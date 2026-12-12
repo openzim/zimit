@@ -39,6 +39,7 @@ from zimit.constants import (
     EXIT_CODE_CHUNKED_COLLECTION_CONFLICT,
     EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT,
     EXIT_CODE_CRAWLER_TIME_LIMIT_HIT,
+    EXIT_CODE_HOMEPAGE_REDIRECT_LOOP,
     EXIT_CODE_SIGINT_RECEIVED,
     EXIT_CODE_WARC2ZIM_CHECK_FAILED,
     EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED,
@@ -53,6 +54,7 @@ from zimit.constants import (
     REPAIR_COLLECTION_PREFIX,
     logger,
 )
+from zimit.homepage import find_homepage_interstitial_loop
 from zimit.utils import download_file
 
 temp_root_dir: Path | None = None
@@ -1456,6 +1458,17 @@ def run(raw_args):
                 break
 
         warc_files = find_warc_dirs(temp_root_dir, collection) + repair_dirs
+
+    interstitial_target = find_homepage_interstitial_loop(seeds[0], warc_files)
+    if interstitial_target:
+        logger.error(
+            f"Home page {seeds[0]} is behind a bot-mitigation interstitial redirecting"
+            f" to {interstitial_target} and back, so the ZIM main page would be an"
+            " infinite redirect loop (see openzim/zimit#620). Crawl the site with a"
+            " --profile holding a validated cookie to archive its real home page."
+        )
+        cancel_cleanup()
+        return EXIT_CODE_HOMEPAGE_REDIRECT_LOOP
 
     logger.info("")
     logger.info("----------")

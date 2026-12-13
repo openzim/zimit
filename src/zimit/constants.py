@@ -70,9 +70,6 @@ CHUNK_CACHE_PREFIX = "zimit-chunk-cache"
 # or end with a slash, or contain a `..` segment.
 CHUNK_CACHE_PREFIX_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
 
-# where the crawler's own version is read from, inside its image
-CRAWLER_PACKAGE_JSON = "/app/package.json"
-
 # how many seeds a chunk holds, on average. Small enough that losing one costs
 # little, large enough that per-chunk overhead stays marginal: on a 1,000-page
 # crawl, restarting the browser once per chunk was 1.2% of crawl time, and the ZIM

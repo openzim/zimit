@@ -59,24 +59,23 @@ def test_both_forms_can_be_mixed_and_bad_json_is_survived():
     assert versions == {"https://example.com/b": "2"}
 
 
-def test_cache_key_depends_on_membership_versions_and_crawler():
+def test_cache_key_depends_on_membership_and_versions():
     chunk = ["https://example.com/a", "https://example.com/b"]
-    base = chunk_cache_key(chunk, {}, "1.15.4")
+    base = chunk_cache_key(chunk, {})
 
-    assert chunk_cache_key(chunk, {}, "1.15.4") == base  # stable
-    assert chunk_cache_key(chunk, {}, "1.16.0") != base  # crawler upgrade
-    assert chunk_cache_key([*chunk, "https://example.com/c"], {}, "1.15.4") != base
-    assert chunk_cache_key(chunk, {chunk[0]: "2"}, "1.15.4") != base  # page changed
+    assert chunk_cache_key(chunk, {}) == base  # stable
+    assert chunk_cache_key([*chunk, "https://example.com/c"], {}) != base
+    assert chunk_cache_key(chunk, {chunk[0]: "2"}) != base  # page changed
     # a version on a seed that is not in this chunk changes nothing for it
-    assert chunk_cache_key(chunk, {"https://example.com/z": "9"}, "1.15.4") == base
+    assert chunk_cache_key(chunk, {"https://example.com/z": "9"}) == base
 
 
 def test_cache_key_distinguishes_a_moved_version():
     """Two seeds swapping versions must not collide"""
     chunk = ["https://example.com/a", "https://example.com/b"]
 
-    assert chunk_cache_key(chunk, {chunk[0]: "1"}, "x") != chunk_cache_key(
-        chunk, {chunk[1]: "1"}, "x"
+    assert chunk_cache_key(chunk, {chunk[0]: "1"}) != chunk_cache_key(
+        chunk, {chunk[1]: "1"}
     )
 
 

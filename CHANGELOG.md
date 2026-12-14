@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move zimit's own exit codes to a dedicated 100+ range so they never collide with Browsertrix Crawler's own exit codes (#604)
 
 ### Fixed
+- Accept `--scopeIncludeRx` and `--scopeExcludeRx` more than once, as the README says, and forward every occurrence to Browsertrix Crawler ; only the last one was kept, so the earlier regexes were silently dropped from the crawl scope (#623)
 
 - Wait for the previous invocation's redis to be gone before starting the crawler, for every invocation rather than only before a chunk. The crawler starts its own redis but only tries once, while retrying the connection forever, so a crawl launched while the port is still held waits for a server that never arrives ; a repair crawl, launched in the same second as the chunk crawl before it, hung a task for 17 hours (#646)
 - Actually drop the crawler's dedup sets between chunks, by removing the redis dump rather than asking a redis-cli: the crawler spawns its own redis-server per crawl and kills it as it exits, so between two chunks nothing was listening and every attempt failed with "connection refused". The sets reach the next chunk through the dump redis writes on its way out, so that is what gets removed, once the server writing it is gone. It is only attempted when a crawl has run since the last time, so a run whose chunks all come from the cache no longer warns at every one of them -- and a warning here now means something went wrong (#644)

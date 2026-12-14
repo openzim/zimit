@@ -58,11 +58,12 @@ REDIS_SHUTDOWN_TIMEOUT = 30.0
 # every chunk's WARCs are picked up by that lookup, in chunk order.
 CHUNK_COLLECTION_PREFIX = "crawl-chunk-"
 
-# default key prefix for cached chunks in the S3 bucket. Everything zimit writes
-# lives under it, so a bucket lifecycle rule can expire the cache without touching
-# anything else sharing the bucket. Overridable per crawl (--chunk-cache-prefix),
-# because retention is a per-corpus decision: a month is plenty for a small wiki,
-# while a corpus that takes weeks to crawl wants its chunks kept far longer.
+# root of the default key prefix for cached chunks in the S3 bucket, the ZIM name
+# being appended to it. Everything zimit writes lives under it, so a bucket
+# lifecycle rule can expire the cache without touching anything else sharing the
+# bucket. Overridable per crawl (--chunk-cache-prefix), because retention is a
+# per-corpus decision: a month is plenty for a small wiki, while a corpus that
+# takes weeks to crawl wants its chunks kept far longer.
 CHUNK_CACHE_PREFIX = "zimit-chunk-cache"
 
 # a prefix is one or more slash-separated segments, each starting with an

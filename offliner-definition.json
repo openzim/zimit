@@ -35,7 +35,7 @@
       "type": "string",
       "required": false,
       "title": "Chunk Cache Prefix",
-      "description": "S3 key prefix the chunk cache lives under. Defaults to zimit-chunk-cache. Worth setting per corpus: a bucket lifecycle rule filters on prefix, so a crawl whose chunks are expensive to rebuild can be given a longer retention than the default without affecting anything else in the bucket.",
+      "description": "S3 key prefix the chunk cache lives under. Defaults to zimit-chunk-cache/<name>, so that every ZIM name has a cache of its own, which can be cleared or given its own retention by a bucket lifecycle rule without affecting anything else in the bucket. Used as is when set: the name is not appended.",
       "alias": "chunk-cache-prefix"
     },
     "lang": {

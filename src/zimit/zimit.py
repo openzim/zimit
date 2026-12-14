@@ -654,12 +654,6 @@ def run(raw_args):
     )
 
     parser.add_argument(
-        "--dedupPolicy",
-        help="Deduplication policy. Default is skip",
-        choices=["skip", "revisit", "keep"],
-    )
-
-    parser.add_argument(
         "--profile",
         help="Path or HTTP(S) URL to tar.gz file which contains the browser profile "
         "directory",
@@ -2129,7 +2123,6 @@ def get_crawler_cmd_line(args):
         "blockMessage",
         "blockAds",
         "adBlockMessage",
-        "collection",
         "headless",
         "driver",
         "generateCDX",
@@ -2153,7 +2146,6 @@ def get_crawler_cmd_line(args):
         "behaviorTimeout",
         "postLoadDelay",
         "pageExtraDelay",
-        "dedupPolicy",
         "profile",
         "screenshot",
         "screencastPort",

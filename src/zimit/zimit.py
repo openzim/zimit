@@ -270,6 +270,11 @@ def run(raw_args):
         "First seed URL is used as ZIM homepage",
     )
 
+    parser.add_argument(
+        "--name",
+        help="ZIM name. Also names the S3 key prefix chunks are cached under, "
+        "unless --chunk-cache-prefix is set",
+    )
     parser.add_argument("--title", help="WARC and ZIM title")
     parser.add_argument("--description", help="WARC and ZIM description")
     parser.add_argument("--long-description", help="ZIM long description metadata")
@@ -291,12 +296,11 @@ def run(raw_args):
     parser.add_argument(
         "--chunk-cache-prefix",
         type=valid_chunk_cache_prefix,
-        default=CHUNK_CACHE_PREFIX,
         help="S3 key prefix the chunk cache lives under. Defaults to "
-        f"{CHUNK_CACHE_PREFIX}. Worth setting per corpus: a bucket lifecycle rule "
-        "filters on prefix, so a crawl whose chunks are expensive to rebuild can "
-        "be given a longer retention than the default without affecting anything "
-        "else in the bucket.",
+        f"{CHUNK_CACHE_PREFIX}/<name>, so that every ZIM name has a cache of its "
+        "own, which can be cleared or given its own retention by a bucket "
+        "lifecycle rule without affecting anything else in the bucket. Used as "
+        "is when set: the name is not appended.",
     )
 
     parser.add_argument(
@@ -954,6 +958,21 @@ def run(raw_args):
     # by design, all unknown args are for warc2zim ; known one are either for crawler
     # or shared
     known_args, warc2zim_args = parser.parse_known_args(raw_args)
+
+    if known_args.name:
+        warc2zim_args += ["--name", known_args.name]
+
+    if not known_args.chunk_cache_prefix:
+        try:
+            known_args.chunk_cache_prefix = default_chunk_cache_prefix(known_args.name)
+        except ArgumentTypeError as exc:
+            if known_args.s3_url_with_credentials:
+                parser.error(
+                    f"cannot derive the chunk cache prefix from --name: {exc} ; "
+                    "set --chunk-cache-prefix"
+                )
+            # no cache, hence no use for a prefix
+            known_args.chunk_cache_prefix = CHUNK_CACHE_PREFIX
 
     # pass a scraper suffix to warc2zim so that both zimit and warc2zim versions are
     # associated with the ZIM ; make it a CSV for easier parsing
@@ -1662,6 +1681,26 @@ def valid_chunk_cache_prefix(value: str) -> str:
             "with a letter or digit"
         )
     return prefix
+
+
+def default_chunk_cache_prefix(name: str | None) -> str:
+    """The chunk cache's key prefix when none is set: one per ZIM name
+
+    A cache key says which seeds a chunk holds, not how they were crawled, so two
+    recipes sharing a prefix would also share any chunk they have in common,
+    whatever their crawl settings ; and nothing in a key tells which recipe an
+    object belongs to, so one recipe's cache could not be cleared alone. Keeping
+    each name under its own prefix settles both.
+
+    Falls back to the bare prefix without a name, which only happens when
+    warc2zim is about to refuse the run for that very reason.
+    """
+    if not name:
+        return CHUNK_CACHE_PREFIX
+    # a single segment: a name must not nest under, let alone leave, the root
+    if "/" in name:
+        raise ArgumentTypeError(f"{name!r} holds a slash")
+    return valid_chunk_cache_prefix(f"{CHUNK_CACHE_PREFIX}/{name}")
 
 
 class ChunkCache:

@@ -6,6 +6,7 @@ from zimit.constants import CHUNK_CACHE_PREFIX
 from zimit.zimit import (
     ChunkCache,
     chunk_cache_key,
+    default_chunk_cache_prefix,
     parse_seed_file,
     seed_file_s3_key,
     valid_chunk_cache_prefix,
@@ -146,6 +147,25 @@ def test_usable_cache_prefixes(value, expected):
 def test_unusable_cache_prefixes(value):
     with pytest.raises(ArgumentTypeError):
         valid_chunk_cache_prefix(value)
+
+
+def test_default_cache_prefix_is_per_zim_name():
+    """So that one recipe's cache can be cleared, or kept longer, on its own"""
+    assert default_chunk_cache_prefix("gentoo_en_all") == (
+        "zimit-chunk-cache/gentoo_en_all"
+    )
+    assert default_chunk_cache_prefix("wiki.example_en_all") != (
+        default_chunk_cache_prefix("wiki.example_fr_all")
+    )
+    # no name: warc2zim refuses the run anyway
+    assert default_chunk_cache_prefix(None) == CHUNK_CACHE_PREFIX
+    assert default_chunk_cache_prefix("") == CHUNK_CACHE_PREFIX
+
+
+@pytest.mark.parametrize("name", ["a/b", "../other", ".hidden", "has space"])
+def test_default_cache_prefix_refuses_a_name_that_would_escape_it(name):
+    with pytest.raises(ArgumentTypeError):
+        default_chunk_cache_prefix(name)
 
 
 def test_object_key_sits_under_the_configured_prefix():

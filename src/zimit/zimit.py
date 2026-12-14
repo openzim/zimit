@@ -34,7 +34,6 @@ from zimit.constants import (
     CHUNK_CACHE_PREFIX_RE,
     CHUNK_COLLECTION_PREFIX,
     CRAWL_SHARE,
-    CRAWLER_PACKAGE_JSON,
     DEFAULT_CHUNK_SIZE,
     EXIT_CODE_CHUNKED_COLLECTION_CONFLICT,
     EXIT_CODE_CRAWLER_SIZE_LIMIT_HIT,
@@ -1334,7 +1333,6 @@ def run(raw_args):
             if known_args.s3_url_with_credentials
             else None
         )
-        crawler_version = get_crawler_version() if chunk_cache else ""
         repair_dirs: list[Path] = []
 
         soft_limit_hit = False
@@ -1366,7 +1364,7 @@ def run(raw_args):
                 )
 
             if chunk_cache and chunk_collection:
-                cache_key = chunk_cache_key(chunk, seed_versions, crawler_version)
+                cache_key = chunk_cache_key(chunk, seed_versions)
                 if chunk_cache.fetch(
                     cache_key, temp_root_dir / f"collections/{chunk_collection}"
                 ):
@@ -1768,31 +1766,17 @@ def parse_seed_file(content: str) -> tuple[list[str], dict[str, str]]:
     return seeds, versions
 
 
-def get_crawler_version() -> str:
-    """The crawler's version, which cached chunks are keyed on
-
-    Chunks hold the crawler's raw output, so a crawler upgrade must not reuse
-    them. A warc2zim upgrade must: WARCs are its input, so a conversion-side fix
-    is applied by rebuilding over the same chunks instead of re-crawling.
-    """
-    try:
-        return str(json.loads(Path(CRAWLER_PACKAGE_JSON).read_text())["version"])
-    except OSError, KeyError, json.JSONDecodeError:
-        logger.warning(
-            f"Could not read the crawler version from {CRAWLER_PACKAGE_JSON} ; "
-            "cached chunks will be keyed on an unknown version"
-        )
-        return "unknown"
-
-
-def chunk_cache_key(
-    chunk: list[str], versions: dict[str, str], crawler_version: str
-) -> str:
+def chunk_cache_key(chunk: list[str], versions: dict[str, str]) -> str:
     """The value that decides whether a stored chunk may be reused
 
-    Folds the chunk's membership, each seed's opaque version, and the crawler
-    version. Membership is taken in the chunk's own order, which `chunk_seeds()`
-    keeps stable.
+    Folds the chunk's membership and each seed's opaque version. Membership is
+    taken in the chunk's own order, which `chunk_seeds()` keeps stable.
+
+    Neither the crawler's version nor warc2zim's is folded in. A warc2zim upgrade
+    must reuse chunks: WARCs are its input, so a conversion-side fix is applied
+    by rebuilding over the same chunks instead of re-crawling. A crawler upgrade
+    seldom changes captures enough to be worth re-crawling everything ; should
+    one do, the cache is to be cleared by hand.
 
     Completeness is not folded in, because an incomplete chunk is never uploaded
     at all: a chunk is stored only once its crawl has exited 0 and its partial
@@ -1806,8 +1790,6 @@ def chunk_cache_key(
         digest.update(b"@")
         digest.update(versions.get(seed, "").encode("utf-8"))
         digest.update(b"\n")
-    digest.update(b"crawler=")
-    digest.update(crawler_version.encode("utf-8"))
     return digest.hexdigest()[:32]
 
 

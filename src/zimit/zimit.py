@@ -63,6 +63,17 @@ TEST_CRAWL_COLLECTION = "warc2zim-test"
 # derive from the value passed by the caller instead.
 TEST_CRAWL_REDIS_URL = "redis://localhost:6379/1"
 
+SUPPORTED_WARC_SUFFIXES = (".tar.gz", ".warc.gz", ".tar", ".warc")
+
+
+def warc_archive_suffix(location: str) -> str:
+    """Return the canonical archive extension for a --warcs path or URL."""
+    name = Path(urllib.parse.urlparse(location).path).name.lower()
+    for suffix in SUPPORTED_WARC_SUFFIXES:
+        if len(name) > len(suffix) and name.endswith(suffix):
+            return suffix
+    raise Exception(f"Unsupported file at {location}")
+
 
 def crawl_progress(*, in_chunk: float, chunks_done: int, chunks_total: int) -> dict:
     """zimit progress of a crawl `chunks_done` chunks and `in_chunk` of one in
@@ -1265,9 +1276,7 @@ def run(raw_args):
         for warc_location in [
             warc_location.strip() for warc_location in known_args.warcs.split(",")
         ]:
-            suffix = "".join(Path(urllib.parse.urlparse(warc_location).path).suffixes)
-            if suffix not in {".tar", ".tar.gz", ".warc", ".warc.gz"}:
-                raise Exception(f"Unsupported file at {warc_location}")
+            suffix = warc_archive_suffix(warc_location)
 
             filename = tempfile.NamedTemporaryFile(
                 dir=temp_root_dir,

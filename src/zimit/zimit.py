@@ -2129,7 +2129,6 @@ def get_crawler_cmd_line(args):
         "blockMessage",
         "blockAds",
         "adBlockMessage",
-        "collection",
         "headless",
         "driver",
         "generateCDX",

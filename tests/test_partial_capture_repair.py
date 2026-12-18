@@ -7,7 +7,10 @@ from zimit.constants import MAX_REPAIR_ROUNDS
 from zimit.zimit import (
     behaviors_are_enabled,
     find_partial_pages,
+    get_crawler_cmd_line,
     repair_partial_captures,
+    replace_flag_value,
+    strip_flag,
 )
 
 HEADER = {"format": "json-pages-1.0", "id": "pages", "title": "Pages"}
@@ -158,6 +161,36 @@ BASE_ARGS = [
     "--cwd",
     "/tmp/crawl",  # noqa: S108
 ]
+
+
+class _CrawlerArgs:
+    """The options the crawler command line reads, everything else unset"""
+
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+    def __getattr__(self, name):
+        return None
+
+
+def test_a_user_collection_reaches_the_crawler_once():
+    """The repair round replaces the collection by replacing the flag's value
+
+    That only works with one ``--collection``: a second copy keeps the value the
+    user passed, and the crawler honours the last one, so the repair would write
+    into the main crawl's collection and its own archive would never be found.
+    """
+    args = get_crawler_cmd_line(_CrawlerArgs(collection="mycoll"))
+
+    assert args.count("--collection") == 1
+    assert args[args.index("--collection") + 1] == "mycoll"
+
+    repair = replace_flag_value(
+        strip_flag(args, "--seedFile"), "--collection", "repair-1"
+    )
+    assert repair.count("--collection") == 1
+    assert repair[repair.index("--collection") + 1] == "repair-1"
+    assert "mycoll" not in repair
 
 
 def test_repair_recrawls_only_the_partial_pages(tmp_path, monkeypatch):

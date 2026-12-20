@@ -18,6 +18,7 @@ EXIT_CODE_WARC2ZIM_CHECK_FAILED = 101
 EXIT_CODE_SIGINT_RECEIVED = 102
 EXIT_CODE_WARC2ZIM_TEST_CRAWL_FAILED = 103
 EXIT_CODE_CHUNKED_COLLECTION_CONFLICT = 104
+EXIT_CODE_HOMEPAGE_REDIRECT_LOOP = 105
 
 # browsertrix-crawler's own LoadState enum (util/state.ts), kept equal to its values.
 # A page that completes normally reaches BEHAVIORS_DONE ; one whose behaviors were

@@ -975,6 +975,13 @@
       "description": "List of encoding/charset aliases to decode WARC content. Aliases are used when the encoding specified in upstream server exists in Python under a different name. This parameter is single string, multiple values are separated by a comma, like in alias1=encoding1,alias2=encoding2.",
       "alias": "encoding-aliases"
     },
+    "ignore_default_zim_exclude_regex": {
+      "type": "boolean",
+      "required": false,
+      "title": "Ignore Default ZIM Exclude Regex",
+      "description": "Do not apply warc2zim's default ZIM path exclusions, i.e. keep `challenges.cloudflare.com` entries in the ZIM.",
+      "alias": "ignore-default-zim-exclude-regex"
+    },
     "custom_behaviors": {
       "type": "string",
       "required": false,
